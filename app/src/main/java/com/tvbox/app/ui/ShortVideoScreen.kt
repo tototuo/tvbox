@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.KeyEventType
@@ -57,6 +59,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.tvbox.app.ui.components.LoadingState
 import com.tvbox.app.ui.components.PageSurface
+import com.tvbox.app.ui.components.tvFocusScale
 import kotlinx.coroutines.delay
 
 private const val SHORT_VIDEO_SEEK_MS = 5_000L
@@ -66,10 +69,14 @@ private const val SHORT_VIDEO_HINT_MS = 4_000L
 @Composable
 fun ShortVideoScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
     BackHandler { actions.goBack() }
+    if (!state.shortVideoSourceSelected) {
+        ShortVideoSources(actions)
+        return
+    }
     if (state.xhsLoginDialogVisible) XhsLoginDialog(state, actions)
     val login = state.xhsLogin
     when {
-        state.xhsLoginError != null -> ShortVideoMessage("无法连接解析服务：${state.xhsLoginError}", "重试", actions::openShortVideo)
+        state.xhsLoginError != null -> ShortVideoMessage("无法连接解析服务：${state.xhsLoginError}", "重试", actions::openXhsShortVideo)
         login == null -> PageSurface { padding -> LoadingState(text = "正在检查小红书登录…", modifier = Modifier.padding(padding)) }
         !login.installed -> ShortVideoMessage("解析服务上没有安装 Spider_XHS，暂时不能刷小红书", null, null)
         !login.loggedIn -> ShortVideoMessage(
@@ -81,6 +88,84 @@ fun ShortVideoScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
             ShortVideoMessage(state.shortVideoError, "重试", actions::loadMoreShortVideos)
         state.shortVideos.isEmpty() -> PageSurface { padding -> LoadingState(text = "正在加载推荐视频…", modifier = Modifier.padding(padding)) }
         else -> ShortVideoPlayer(state, actions)
+    }
+}
+
+/** 来源选择：小红书可用，抖音还没实现（点了没反应）。 */
+@Composable
+private fun ShortVideoSources(actions: TvBoxViewModel) {
+    val focus = remember { FocusRequester() }
+    PageSurface { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 28.dp, vertical = 18.dp)) {
+            Text("短视频", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text(
+                "选择平台",
+                modifier = Modifier.padding(top = 5.dp, bottom = 24.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                ShortVideoSourceCard(
+                    title = "小红书",
+                    subtitle = "首页推荐里的视频笔记，需扫码登录",
+                    label = "",
+                    onClick = actions::openXhsShortVideo,
+                    modifier = Modifier.focusRequester(focus),
+                )
+                ShortVideoSourceCard(
+                    title = "抖音",
+                    subtitle = "推荐流需要登录，暂未实现",
+                    label = "未实现",
+                    onClick = {},
+                )
+            }
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+}
+
+@Composable
+private fun ShortVideoSourceCard(
+    title: String,
+    subtitle: String,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = MaterialTheme.shapes.medium
+    val disabled = label.isNotBlank()
+    Column(
+        modifier = modifier
+            .width(300.dp)
+            .tvFocusScale(shape = shape)
+            .clip(shape)
+            .onFocusChanged { focused = it.isFocused || it.hasFocus }
+            .background(if (focused) Color(0xFF252525) else MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onClick)
+            .focusable()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = if (disabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            )
+            if (disabled) {
+                Text(
+                    text = label,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0x33FFFFFF))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+        Text(text = subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

@@ -186,7 +186,8 @@ data class TvBoxUiState(
     val bilibiliLoginDialogVisible: Boolean = false,
     val bilibiliLoginQrUrl: String? = null,
     val bilibiliLoginMessage: String = "",
-    // 短视频（小红书）
+    // 短视频：先选来源（小红书 / 抖音），目前只实现了小红书
+    val shortVideoSourceSelected: Boolean = false,
     val xhsLogin: XhsLoginStatus? = null, // null：还没查到
     val xhsLoginError: String? = null,
     val xhsLoginDialogVisible: Boolean = false,
@@ -482,8 +483,13 @@ class TvBoxViewModel(
         }
     }
 
+    /** 进入短视频的来源选择页（小红书 / 抖音）。 */
     fun openShortVideo() {
-        _state.update { it.copy(screen = TvScreen.ShortVideo, shortVideoError = null) }
+        _state.update { it.copy(screen = TvScreen.ShortVideo, shortVideoSourceSelected = false, shortVideoError = null) }
+    }
+
+    fun openXhsShortVideo() {
+        _state.update { it.copy(shortVideoSourceSelected = true, shortVideoError = null) }
         refreshXhsLoginStatus(loadFeedIfLoggedIn = true)
     }
 
@@ -2171,7 +2177,16 @@ class TvBoxViewModel(
                 _state.update { it.copy(screen = it.detailReturnScreen) }
                 true
             }
-            TvScreen.Search, TvScreen.History, TvScreen.Settings, TvScreen.AiRecommend, TvScreen.ShortVideo -> {
+            TvScreen.ShortVideo -> {
+                // 在小红书里按返回：回到来源选择页；在选择页按返回：回首页
+                if (current.shortVideoSourceSelected) {
+                    _state.update { it.copy(shortVideoSourceSelected = false, xhsLoginDialogVisible = false) }
+                } else {
+                    _state.update { it.copy(screen = TvScreen.Home) }
+                }
+                true
+            }
+            TvScreen.Search, TvScreen.History, TvScreen.Settings, TvScreen.AiRecommend -> {
                 _state.update { it.copy(screen = TvScreen.Home) }
                 true
             }
