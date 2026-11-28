@@ -597,15 +597,14 @@ fun HistoryItemCard(
                         if (event.type == KeyEventType.KeyUp) onLongClick()
                         true
                     }
+                    // 按住时只记下“这是长按”，松开后再触发：否则弹出的确认框会收到这次松开，误点“取消”
                     isOk && event.type == KeyEventType.KeyDown && native.repeatCount > 0 -> {
-                        if (!longPressHandled) {
-                            longPressHandled = true
-                            onLongClick()
-                        }
+                        longPressHandled = true
                         true
                     }
                     isOk && event.type == KeyEventType.KeyUp && longPressHandled -> {
                         longPressHandled = false
+                        onLongClick()
                         true // 长按松开不再当作点击（继续播放）
                     }
                     else -> false
