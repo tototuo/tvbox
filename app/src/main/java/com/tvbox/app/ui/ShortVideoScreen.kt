@@ -668,12 +668,14 @@ private val SHORT_VIDEO_KEYS = setOf(
 private fun XhsLoginDialog(state: TvBoxUiState, actions: TvBoxViewModel) {
     val login = state.xhsLogin
     val qrUrl = state.xhsLoginQrUrl
+    // 切换账号时虽然已登录，也显示二维码
+    val showAccount = login?.loggedIn == true && !state.xhsLoginSwitching
     AlertDialog(
         onDismissRequest = actions::closeXhsLoginDialog,
-        title = { Text(if (login?.loggedIn == true) "小红书账号" else "扫码登录小红书") },
+        title = { Text(if (showAccount) "小红书账号" else if (state.xhsLoginSwitching) "切换小红书账号" else "扫码登录小红书") },
         text = {
             Row(horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (login?.loggedIn != true) {
+                if (!showAccount) {
                     Box(
                         modifier = Modifier.size(220.dp).background(Color.White, RoundedCornerShape(8.dp)).padding(10.dp),
                         contentAlignment = Alignment.Center,
@@ -687,9 +689,16 @@ private fun XhsLoginDialog(state: TvBoxUiState, actions: TvBoxViewModel) {
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.width(300.dp)) {
-                    if (login?.loggedIn == true) {
-                        Text("已登录：${login.name.ifBlank { "小红书账号" }}", style = MaterialTheme.typography.titleMedium)
+                    if (showAccount) {
+                        Text("已登录：${login?.name?.ifBlank { null } ?: "小红书账号"}", style = MaterialTheme.typography.titleMedium)
                     } else {
+                        if (state.xhsLoginSwitching) {
+                            Text(
+                                "当前账号：${login?.name?.ifBlank { null } ?: "小红书账号"}。用新账号扫码确认后才会替换；直接关闭则保持当前账号。",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                         Text("打开小红书 App → 左上角菜单 → 扫一扫", style = MaterialTheme.typography.titleMedium)
                         Text(
                             "登录信息只保存在解析服务那台电脑上，不在电视里。频繁刷可能被限流，建议用小号。",
@@ -704,7 +713,7 @@ private fun XhsLoginDialog(state: TvBoxUiState, actions: TvBoxViewModel) {
         },
         confirmButton = { SettingsActionButton(text = "关闭", onClick = actions::closeXhsLoginDialog) },
         dismissButton = {
-            if (login?.loggedIn == true) SettingsActionButton(text = "退出登录", onClick = actions::logoutXhs)
+            if (showAccount) SettingsActionButton(text = "退出登录", onClick = actions::logoutXhs)
         },
     )
 }

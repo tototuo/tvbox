@@ -194,6 +194,7 @@ data class TvBoxUiState(
     val xhsLoginDialogVisible: Boolean = false,
     val xhsLoginQrUrl: String? = null,
     val xhsLoginMessage: String = "",
+    val xhsLoginSwitching: Boolean = false, // 已登录状态下扫码换号：扫码成功才替换，关掉弹框保持原账号
     val shortVideos: List<ShortVideoItem> = emptyList(),
     val shortVideoIndex: Int = 0,
     val shortVideoCursor: String = "",
@@ -689,13 +690,21 @@ class TvBoxViewModel(
         }
     }
 
-    fun openXhsLoginDialog() {
+    fun openXhsLoginDialog() = openXhsLoginDialog(switching = false)
+
+    /** 切换账号：不先退出，直接扫新账号的码；扫码成功服务端才用新账号覆盖，关掉弹框原账号不变。 */
+    fun switchXhsAccount() = openXhsLoginDialog(switching = true)
+
+    private fun openXhsLoginDialog(switching: Boolean) {
         xhsLoginJob?.cancel()
-        val loggedIn = _state.value.xhsLogin?.loggedIn == true
+        val showAccountOnly = _state.value.xhsLogin?.loggedIn == true && !switching
         _state.update {
-            it.copy(xhsLoginDialogVisible = true, xhsLoginQrUrl = null, xhsLoginMessage = if (loggedIn) "" else "正在获取二维码…")
+            it.copy(
+                xhsLoginDialogVisible = true, xhsLoginSwitching = switching, xhsLoginQrUrl = null,
+                xhsLoginMessage = if (showAccountOnly) "" else "正在获取二维码…",
+            )
         }
-        if (loggedIn) return
+        if (showAccountOnly) return
         val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
         xhsLoginJob = viewModelScope.launch {
             try {
@@ -708,9 +717,16 @@ class TvBoxViewModel(
                             .getOrNull() ?: continue
                         when (poll.state) {
                             "success" -> {
-                                _state.update { it.copy(xhsLoginQrUrl = null, xhsLoginMessage = poll.message) }
+                                // 换了账号：旧账号的推荐和播放缓存都作废
+                                shortVideoPlayCache.clear()
+                                _state.update {
+                                    it.copy(
+                                        xhsLoginQrUrl = null, xhsLoginMessage = poll.message,
+                                        shortVideos = emptyList(), shortVideoIndex = 0, shortVideoCursor = "", shortVideoPlay = null,
+                                    )
+                                }
                                 delay(1200)
-                                _state.update { it.copy(xhsLoginDialogVisible = false) }
+                                _state.update { it.copy(xhsLoginDialogVisible = false, xhsLoginSwitching = false) }
                                 refreshXhsLoginStatus(loadFeedIfLoggedIn = true)
                                 return@launch
                             }
@@ -734,15 +750,10 @@ class TvBoxViewModel(
 
     fun closeXhsLoginDialog() {
         xhsLoginJob?.cancel()
-        _state.update { it.copy(xhsLoginDialogVisible = false, xhsLoginQrUrl = null) }
+        _state.update { it.copy(xhsLoginDialogVisible = false, xhsLoginSwitching = false, xhsLoginQrUrl = null) }
     }
 
-    /** 切换账号：退出当前账号后直接弹出扫码框。 */
-    fun switchXhsAccount() = logoutXhs(thenLogin = true)
-
-    fun logoutXhs() = logoutXhs(thenLogin = false)
-
-    private fun logoutXhs(thenLogin: Boolean) {
+    fun logoutXhs() {
         val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
         viewModelScope.launch {
             runCatching { shortVideoRepository.logout(serviceUrl) }
@@ -753,7 +764,6 @@ class TvBoxViewModel(
                     shortVideos = emptyList(), shortVideoIndex = 0, shortVideoCursor = "", shortVideoPlay = null,
                 )
             }
-            if (thenLogin) openXhsLoginDialog()
         }
     }
 
