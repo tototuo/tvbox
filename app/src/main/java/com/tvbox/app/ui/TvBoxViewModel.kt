@@ -737,7 +737,12 @@ class TvBoxViewModel(
         _state.update { it.copy(xhsLoginDialogVisible = false, xhsLoginQrUrl = null) }
     }
 
-    fun logoutXhs() {
+    /** 切换账号：退出当前账号后直接弹出扫码框。 */
+    fun switchXhsAccount() = logoutXhs(thenLogin = true)
+
+    fun logoutXhs() = logoutXhs(thenLogin = false)
+
+    private fun logoutXhs(thenLogin: Boolean) {
         val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
         viewModelScope.launch {
             runCatching { shortVideoRepository.logout(serviceUrl) }
@@ -748,6 +753,7 @@ class TvBoxViewModel(
                     shortVideos = emptyList(), shortVideoIndex = 0, shortVideoCursor = "", shortVideoPlay = null,
                 )
             }
+            if (thenLogin) openXhsLoginDialog()
         }
     }
 

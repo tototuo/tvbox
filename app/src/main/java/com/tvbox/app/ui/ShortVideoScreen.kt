@@ -107,14 +107,24 @@ fun ShortVideoScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
 @Composable
 private fun ShortVideoSources(state: TvBoxUiState, actions: TvBoxViewModel) {
     val focus = remember { FocusRequester() }
+    var accountsVisible by remember { mutableStateOf(false) }
+    if (accountsVisible && !state.xhsLoginDialogVisible) {
+        ShortVideoAccountsDialog(state, actions, onDismiss = { accountsVisible = false })
+    }
     PageSurface { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 28.dp, vertical = 18.dp)) {
-            Text("短视频", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text(
-                "选择平台",
-                modifier = Modifier.padding(top = 5.dp, bottom = 24.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("短视频", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "选择平台",
+                        modifier = Modifier.padding(top = 5.dp, bottom = 24.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                // 右上角：账号管理（各平台登录状态、登录 / 切换 / 退出）
+                SettingsActionButton(text = "账号管理", onClick = { accountsVisible = true }, modifier = Modifier.padding(bottom = 24.dp))
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 ShortVideoSourceCard(
                     title = "小红书",
@@ -130,30 +140,65 @@ private fun ShortVideoSources(state: TvBoxUiState, actions: TvBoxViewModel) {
                     onClick = {},
                 )
             }
-            // 账号：查看当前登录的小红书账号、退出登录（切换账号 = 退出后重新扫码）
-            val login = state.xhsLogin
-            Row(
-                modifier = Modifier.padding(top = 28.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = when {
-                        login == null -> "小红书账号：检查中…"
-                        login.loggedIn -> "小红书账号：${login.name.ifBlank { "已登录" }}"
-                        login.expired -> "小红书账号：登录已失效"
-                        else -> "小红书账号：未登录"
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                SettingsActionButton(
-                    text = if (login?.loggedIn == true) "账号 / 退出登录" else "扫码登录",
-                    onClick = actions::openXhsLoginDialog,
-                )
-            }
         }
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+}
+
+/** 账号管理：每个平台一行，显示登录状态和能执行的操作。 */
+@Composable
+private fun ShortVideoAccountsDialog(state: TvBoxUiState, actions: TvBoxViewModel, onDismiss: () -> Unit) {
+    val login = state.xhsLogin
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("账号管理") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(18.dp), modifier = Modifier.width(560.dp)) {
+                AccountRow(
+                    platform = "小红书",
+                    status = when {
+                        state.xhsLoginError != null -> "无法连接解析服务"
+                        login == null -> "检查中…"
+                        !login.installed -> "服务端未安装 Spider_XHS"
+                        login.loggedIn -> "已登录：${login.name.ifBlank { "小红书账号" }}"
+                        login.expired -> "登录已失效，需要重新扫码"
+                        else -> "未登录"
+                    },
+                    statusColor = if (login?.loggedIn == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                ) {
+                    if (login?.loggedIn == true) {
+                        SettingsActionButton(text = "切换账号", onClick = actions::switchXhsAccount)
+                        SettingsActionButton(text = "退出登录", onClick = actions::logoutXhs)
+                    } else if (login?.installed != false) {
+                        SettingsActionButton(text = "扫码登录", onClick = actions::openXhsLoginDialog)
+                    }
+                }
+                AccountRow(platform = "抖音", status = "未实现", statusColor = MaterialTheme.colorScheme.onSurfaceVariant) {}
+                Text(
+                    "登录信息只保存在解析服务那台电脑上，不在电视里。切换账号会先退出当前账号，再扫新账号的码。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = { SettingsActionButton(text = "关闭", onClick = onDismiss) },
+    )
+}
+
+@Composable
+private fun AccountRow(
+    platform: String,
+    status: String,
+    statusColor: Color,
+    actionsContent: @Composable () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(platform, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(status, color = statusColor, style = MaterialTheme.typography.bodyMedium)
+        }
+        actionsContent()
+    }
 }
 
 @Composable
