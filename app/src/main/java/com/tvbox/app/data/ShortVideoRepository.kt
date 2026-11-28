@@ -18,6 +18,8 @@ interface ShortVideoRepository {
     suspend fun logout(serviceUrl: String)
     suspend fun feed(serviceUrl: String, cursor: String): ShortVideoPage
     suspend fun play(serviceUrl: String, item: ShortVideoItem): ShortVideoPlay
+    /** action：like / unlike / collect / uncollect */
+    suspend fun interact(serviceUrl: String, noteId: String, action: String)
 }
 
 @Serializable
@@ -57,6 +59,11 @@ data class ShortVideoPlay(
     val height: Int = 0,
     val duration: Int = 0,
     val headers: Map<String, String> = emptyMap(),
+    // 自己是否已点赞 / 收藏，以及点赞数、收藏数（可能是“1.2万”这种文字）
+    val liked: Boolean = false,
+    val collected: Boolean = false,
+    val likedCount: String = "",
+    val collectedCount: String = "",
 )
 
 @Serializable
@@ -91,6 +98,10 @@ class DefaultShortVideoRepository : ShortVideoRepository {
 
     override suspend fun play(serviceUrl: String, item: ShortVideoItem): ShortVideoPlay =
         json.decodeFromString(get(serviceUrl, "v1/xhs/video?id=${encode(item.id)}&token=${encode(item.xsecToken)}"))
+
+    override suspend fun interact(serviceUrl: String, noteId: String, action: String) {
+        get(serviceUrl, "v1/xhs/interact?id=${encode(noteId)}&action=${encode(action)}")
+    }
 
     private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")
 

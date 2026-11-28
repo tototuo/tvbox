@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from xhs_short_video import XhsShortVideo, parse_feed_item, pick_video_stream
+from xhs_short_video import INTERACT_APIS, XhsShortVideo, parse_feed_item, parse_interact, pick_video_stream
 
 
 class XhsParsingTest(unittest.TestCase):
@@ -31,6 +31,14 @@ class XhsParsingTest(unittest.TestCase):
         self.assertEqual(play["backupUrls"], ["http://b/1"])
         self.assertEqual(play["duration"], 30)
         self.assertIsNone(pick_video_stream({}))
+
+    def test_interact_info_and_apis(self):
+        self.assertEqual(
+            parse_interact({"liked": True, "collected": False, "liked_count": "1.2万", "collected_count": 30}),
+            {"liked": True, "collected": False, "likedCount": "1.2万", "collectedCount": "30"},
+        )
+        self.assertEqual(INTERACT_APIS["like"]("n1"), ("/api/sns/web/v1/note/like", {"note_oid": "n1"}))
+        self.assertEqual(INTERACT_APIS["uncollect"]("n1"), ("/api/sns/web/v1/note/uncollect", {"note_ids": "n1"}))
 
     def test_not_installed_status(self):
         with tempfile.TemporaryDirectory() as directory:

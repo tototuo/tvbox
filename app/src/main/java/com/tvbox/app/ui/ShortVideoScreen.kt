@@ -65,7 +65,10 @@ import kotlinx.coroutines.delay
 private const val SHORT_VIDEO_SEEK_MS = 5_000L
 private const val SHORT_VIDEO_HINT_MS = 4_000L
 
-/** 短视频（小红书）：上下键切换视频，左右键快退 / 快进 5 秒，确认键暂停 / 继续，返回键回首页。 */
+/**
+ * 短视频（小红书）：上下键切换视频，左右键快退 / 快进 5 秒，确认键暂停 / 继续，
+ * 快进 / 快退键调倍速，红键或长按确认点赞，黄键收藏；播完自动下一条；返回键回平台选择。
+ */
 @Composable
 fun ShortVideoScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
     BackHandler { actions.goBack() }
@@ -216,7 +219,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             .build()
             .apply {
                 playWhenReady = true
-                repeatMode = Player.REPEAT_MODE_ONE // 和手机上一样，一条看完自动重播
+                repeatMode = Player.REPEAT_MODE_OFF // 播完自动下一条（见 STATE_ENDED）
             }
     }
     var positionMs by remember { mutableLongStateOf(0L) }
@@ -225,12 +228,18 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     var seekHint by remember { mutableStateOf("") }
     var seekHintCount by remember { mutableIntStateOf(0) }
     var hintVisible by remember { mutableStateOf(true) }
+    var speedIndex by remember { mutableIntStateOf(0) } // 倍速，换视频后保持
+    var okLongPressHandled by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 actions.onShortVideoPlaybackError()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) actions.switchShortVideo(1)
             }
         }
         player.addListener(listener)
@@ -267,6 +276,13 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         hintVisible = false
     }
 
+    fun changeSpeed(delta: Int) {
+        speedIndex = (speedIndex + delta).mod(SHORT_VIDEO_SPEEDS.size)
+        player.setPlaybackSpeed(SHORT_VIDEO_SPEEDS[speedIndex])
+        seekHint = "倍速 ${formatSpeed(SHORT_VIDEO_SPEEDS[speedIndex])}"
+        seekHintCount++
+    }
+
     fun seekBy(deltaMs: Long) {
         val target = (player.currentPosition + deltaMs).coerceIn(0L, (player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE))
         player.seekTo(target)
@@ -286,11 +302,27 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                     when (code) {
                         AndroidKeyEvent.KEYCODE_DPAD_LEFT -> { seekBy(-SHORT_VIDEO_SEEK_MS); return@onPreviewKeyEvent true }
                         AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> { seekBy(SHORT_VIDEO_SEEK_MS); return@onPreviewKeyEvent true }
+                        AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER -> {
+                            // 长按确认 = 点赞（像手机上双击点赞），只触发一次
+                            if (event.nativeKeyEvent.repeatCount > 0 && !okLongPressHandled) {
+                                okLongPressHandled = true
+                                actions.toggleShortVideoLike()
+                            }
+                            return@onPreviewKeyEvent true
+                        }
                     }
                     return@onPreviewKeyEvent code in SHORT_VIDEO_KEYS
                 }
                 if (event.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
+                if ((code == AndroidKeyEvent.KEYCODE_DPAD_CENTER || code == AndroidKeyEvent.KEYCODE_ENTER) && okLongPressHandled) {
+                    okLongPressHandled = false
+                    return@onPreviewKeyEvent true // 长按松开不再当作暂停
+                }
                 when (code) {
+                    AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { changeSpeed(1); true }
+                    AndroidKeyEvent.KEYCODE_MEDIA_REWIND -> { changeSpeed(-1); true }
+                    AndroidKeyEvent.KEYCODE_PROG_RED -> { actions.toggleShortVideoLike(); true }
+                    AndroidKeyEvent.KEYCODE_PROG_YELLOW -> { actions.toggleShortVideoCollect(); true }
                     AndroidKeyEvent.KEYCODE_DPAD_UP -> { actions.switchShortVideo(-1); true }
                     AndroidKeyEvent.KEYCODE_DPAD_DOWN -> { actions.switchShortVideo(1); true }
                     AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> true
@@ -343,13 +375,29 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = listOf("@${it.author}".takeIf { _ -> it.author.isNotBlank() }, it.likes.takeIf { l -> l.isNotBlank() }?.let { l -> "♥ $l" }, "${state.shortVideoIndex + 1}/${state.shortVideos.size}")
-                        .filterNotNull().joinToString("   "),
-                    modifier = Modifier.padding(top = 4.dp),
-                    color = Color(0xFFDDDDDD),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Row(modifier = Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    val meta = Color(0xFFDDDDDD)
+                    if (it.author.isNotBlank()) Text("@${it.author}", color = meta, style = MaterialTheme.typography.bodyMedium)
+                    // 点赞（红键）/ 收藏（黄键）：点过的变色
+                    Text(
+                        text = "♥ ${play?.likedCount?.ifBlank { null } ?: it.likes}",
+                        color = if (play?.liked == true) Color(0xFFFF4D6A) else meta,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (play?.liked == true) FontWeight.Bold else FontWeight.Normal,
+                    )
+                    if (play != null) {
+                        Text(
+                            text = "★ ${play.collectedCount}",
+                            color = if (play.collected) Color(0xFFFFC53D) else meta,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (play.collected) FontWeight.Bold else FontWeight.Normal,
+                        )
+                    }
+                    if (speedIndex != 0) {
+                        Text(formatSpeed(SHORT_VIDEO_SPEEDS[speedIndex]), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text("${state.shortVideoIndex + 1}/${state.shortVideos.size}", color = meta, style = MaterialTheme.typography.bodyMedium)
+                }
             }
             state.shortVideoError?.let {
                 Text(text = it, modifier = Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
@@ -368,7 +416,10 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             }
         }
         if (hintVisible) {
-            ShortVideoChip("上下键切换视频 · 左右键快退 / 快进 · 确认键暂停", Modifier.align(Alignment.TopCenter).padding(top = 24.dp))
+            ShortVideoChip(
+                "上下键切换 · 左右键快退 / 快进 · 确认键暂停 · 快进键倍速 · 红键（或长按确认）点赞 · 黄键收藏",
+                Modifier.align(Alignment.TopCenter).padding(top = 24.dp),
+            )
         }
     }
 }
@@ -386,6 +437,10 @@ private fun ShortVideoChip(text: String, modifier: Modifier = Modifier) {
     )
 }
 
+private val SHORT_VIDEO_SPEEDS = floatArrayOf(1f, 1.25f, 1.5f, 2f)
+
+private fun formatSpeed(speed: Float): String = if (speed == speed.toInt().toFloat()) "${speed.toInt()}.0x" else "${speed}x"
+
 private fun formatClock(ms: Long): String {
     val seconds = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(seconds / 60, seconds % 60)
@@ -398,6 +453,10 @@ private val SHORT_VIDEO_KEYS = setOf(
     AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
     AndroidKeyEvent.KEYCODE_DPAD_CENTER,
     AndroidKeyEvent.KEYCODE_ENTER,
+    AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+    AndroidKeyEvent.KEYCODE_MEDIA_REWIND,
+    AndroidKeyEvent.KEYCODE_PROG_RED,
+    AndroidKeyEvent.KEYCODE_PROG_YELLOW,
 )
 
 /** 小红书扫码登录：二维码由解析服务向小红书申请，登录 Cookie 只保存在服务端。 */

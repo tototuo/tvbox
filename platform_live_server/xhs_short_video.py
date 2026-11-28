@@ -188,7 +188,42 @@ class XhsShortVideo:
             play = pick_video_stream(note.get("video") or {})
             if not play:
                 raise PlatformResolverError("这条笔记没有可播放的视频")
-            return {**play, "headers": PLAY_HEADERS}
+            return {**play, **parse_interact(note.get("interact_info") or {}), "headers": PLAY_HEADERS}
+
+    def interact(self, note_id: str, action: str) -> dict[str, object]:
+        """点赞 / 取消点赞 / 收藏 / 取消收藏。Spider_XHS 没有这几个写接口，用它的通用签名自己发。"""
+        api, data = INTERACT_APIS[action](note_id) if action in INTERACT_APIS else (None, None)
+        if api is None:
+            raise PlatformResolverError(f"不支持的操作：{action}")
+        with self._lock:
+            apis = self._ensure_apis()
+            headers, cookies, body = apis._request_params(api, data, "POST")  # noqa: SLF001 - 复用第三方签名
+            response = apis.http.post(apis.base_url + api, headers=headers, data=body, cookies=cookies, timeout=15)
+            try:
+                result = response.json()
+            except ValueError as error:
+                raise PlatformResolverError(f"小红书返回异常：HTTP {response.status_code}") from error
+            if not result.get("success"):
+                raise PlatformResolverError(f"小红书操作失败：{result.get('msg') or result.get('code')}")
+            return {"ok": True, "action": action}
+
+
+INTERACT_APIS = {
+    "like": lambda note_id: ("/api/sns/web/v1/note/like", {"note_oid": note_id}),
+    "unlike": lambda note_id: ("/api/sns/web/v1/note/dislike", {"note_oid": note_id}),
+    "collect": lambda note_id: ("/api/sns/web/v1/note/collect", {"note_id": note_id}),
+    "uncollect": lambda note_id: ("/api/sns/web/v1/note/uncollect", {"note_ids": note_id}),
+}
+
+
+def parse_interact(info: dict) -> dict[str, object]:
+    """笔记详情里的互动信息：自己是否已点赞 / 收藏，以及点赞数、收藏数（字符串，可能是“1.2万”）。"""
+    return {
+        "liked": bool(info.get("liked")),
+        "collected": bool(info.get("collected")),
+        "likedCount": str(info.get("liked_count") or "0"),
+        "collectedCount": str(info.get("collected_count") or "0"),
+    }
 
 
 def parse_feed_item(item: dict) -> dict | None:

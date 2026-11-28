@@ -590,6 +590,43 @@ class TvBoxViewModel(
         }
     }
 
+    /** 红键 / 长按确认：点赞或取消；先改界面，失败再改回来。 */
+    fun toggleShortVideoLike() = toggleShortVideoInteract(collect = false)
+
+    /** 黄键：收藏或取消。 */
+    fun toggleShortVideoCollect() = toggleShortVideoInteract(collect = true)
+
+    private fun toggleShortVideoInteract(collect: Boolean) {
+        val state = _state.value
+        val item = state.shortVideos.getOrNull(state.shortVideoIndex) ?: return
+        val play = state.shortVideoPlay ?: return
+        val on = if (collect) !play.collected else !play.liked
+        val updated = if (collect) {
+            play.copy(collected = on, collectedCount = adjustCount(play.collectedCount, if (on) 1 else -1))
+        } else {
+            play.copy(liked = on, likedCount = adjustCount(play.likedCount, if (on) 1 else -1))
+        }
+        shortVideoPlayCache[item.id] = updated
+        _state.update { it.copy(shortVideoPlay = updated) }
+        val action = when {
+            collect && on -> "collect"
+            collect -> "uncollect"
+            on -> "like"
+            else -> "unlike"
+        }
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        viewModelScope.launch {
+            runCatching { shortVideoRepository.interact(serviceUrl, item.id, action) }
+                .onFailure { error ->
+                    shortVideoPlayCache[item.id] = play
+                    _state.update {
+                        if (it.shortVideos.getOrNull(it.shortVideoIndex)?.id != item.id) it
+                        else it.copy(shortVideoPlay = play, shortVideoError = error.userMessage())
+                    }
+                }
+        }
+    }
+
     fun openXhsLoginDialog() {
         xhsLoginJob?.cancel()
         val loggedIn = _state.value.xhsLogin?.loggedIn == true
@@ -2885,6 +2922,10 @@ private fun customVideoApiLineId(baseUrl: String): String {
 
 private const val DEFAULT_ALL_CATEGORY_TYPE_ID = 13
 private const val BILIBILI_SITE_ID = "bilibili"
+
+/** 点赞数 / 收藏数 ±1；“1.2万”这种已经取整的文字不改。 */
+internal fun adjustCount(text: String, delta: Int): String =
+    text.toIntOrNull()?.let { (it + delta).coerceAtLeast(0).toString() } ?: text
 private const val BILIBILI_POLL_INTERVAL_MS = 2_000L
 private const val BILIBILI_QR_MAX_ROUNDS = 5 // 二维码约 3 分钟过期，最多自动换 5 次
 private const val PLATFORM_LIVE_RETRY_PER_LINE = 2
