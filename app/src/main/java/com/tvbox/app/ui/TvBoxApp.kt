@@ -1050,15 +1050,16 @@ internal fun BilibiliLoginDialog(
 ) {
     val login = state.bilibiliLogin
     val qrUrl = state.bilibiliLoginQrUrl
+    val showAccount = login?.loggedIn == true && !state.bilibiliLoginSwitching // 切换账号时也显示二维码
     AlertDialog(
         onDismissRequest = actions::closeBilibiliLoginDialog,
-        title = { Text(if (login?.loggedIn == true) "B站账号" else "扫码登录 B站") },
+        title = { Text(if (showAccount) "B站账号" else if (state.bilibiliLoginSwitching) "切换 B站账号" else "扫码登录 B站") },
         text = {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(22.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (login?.loggedIn != true) {
+                if (!showAccount) {
                     Box(
                         modifier = Modifier
                             .size(220.dp)
@@ -1075,7 +1076,7 @@ internal fun BilibiliLoginDialog(
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    if (login?.loggedIn == true) {
+                    if (showAccount && login != null) {
                         Text(
                             text = "已登录：${login.name.ifBlank { "B站账号" }}",
                             style = MaterialTheme.typography.titleMedium,
@@ -1093,6 +1094,13 @@ internal fun BilibiliLoginDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
+                        if (state.bilibiliLoginSwitching) {
+                            Text(
+                                text = "当前账号：${login?.name?.ifBlank { null } ?: "B站账号"}。用新账号扫码确认后才会替换；直接关闭则保持当前账号。",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                         Text(text = "打开 B站 App → 右上角扫一扫", style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = "未登录只能看超清 720p；登录后可以看原画 / 蓝光。登录信息只保存在解析服务那台电脑上，不在电视里。",
@@ -1113,7 +1121,7 @@ internal fun BilibiliLoginDialog(
             SettingsActionButton(text = "关闭", onClick = actions::closeBilibiliLoginDialog)
         },
         dismissButton = {
-            if (login?.loggedIn == true) {
+            if (showAccount) {
                 SettingsActionButton(text = "退出登录", onClick = actions::logoutBilibili)
             }
         },

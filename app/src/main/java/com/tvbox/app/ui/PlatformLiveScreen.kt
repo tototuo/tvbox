@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -105,8 +106,15 @@ private fun PlatformLiveSitesScreen(
 ) {
     val firstCardFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { firstCardFocusRequester.requestFocus() }
+    var accountsVisible by remember { mutableStateOf(false) }
+    if (accountsVisible && !state.bilibiliLoginDialogVisible) {
+        PlatformLiveAccountsDialog(state, actions, onDismiss = { accountsVisible = false })
+    }
     PlatformLiveBrowseSurface(
         title = "直播",
+        headerAction = {
+            SettingsActionButton(text = "账号管理", onClick = { accountsVisible = true }, modifier = Modifier.padding(bottom = 18.dp))
+        },
         subtitle = when {
             state.platformLiveLoading -> "正在加载直播平台，收藏仍可使用"
             state.platformLiveError != null -> "平台加载失败：${state.platformLiveError}"
@@ -147,6 +155,50 @@ private fun PlatformLiveSitesScreen(
     }
 }
 
+/** 直播账号管理：每个平台一行，显示登录状态（B站会实时检测 Cookie 是否有效）和可执行的操作。 */
+@Composable
+private fun PlatformLiveAccountsDialog(state: TvBoxUiState, actions: TvBoxViewModel, onDismiss: () -> Unit) {
+    val login = state.bilibiliLogin
+    val (bilibiliStatus, bilibiliColor) = bilibiliLoginStatusLine(login, state.bilibiliLoginStatusError)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("账号管理") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.width(620.dp)) {
+                LiveAccountRow("哔哩哔哩", bilibiliStatus, bilibiliColor) {
+                    SettingsActionButton(text = "重新检测", onClick = actions::refreshBilibiliLoginStatus)
+                    if (login?.loggedIn == true) {
+                        SettingsActionButton(text = "切换账号", onClick = actions::switchBilibiliAccount)
+                        SettingsActionButton(text = "退出登录", onClick = actions::logoutBilibili)
+                    } else {
+                        SettingsActionButton(text = "扫码登录", onClick = actions::openBilibiliLoginDialog)
+                    }
+                }
+                listOf("斗鱼", "虎牙", "抖音", "快手").forEach { name ->
+                    LiveAccountRow(name, "未实现", MaterialTheme.colorScheme.onSurfaceVariant) {}
+                }
+                Text(
+                    "登录后 B站直播可以看原画 / 蓝光。登录信息只保存在解析服务那台电脑上；切换账号扫码成功后才替换当前账号。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = { SettingsActionButton(text = "关闭", onClick = onDismiss) },
+    )
+}
+
+@Composable
+private fun LiveAccountRow(platform: String, status: String, statusColor: Color, actionsContent: @Composable () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(platform, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(status, color = statusColor, style = MaterialTheme.typography.bodyMedium)
+        }
+        actionsContent()
+    }
+}
+
 @Composable
 private fun PlatformLiveParentCategoriesScreen(
     state: TvBoxUiState,
@@ -165,31 +217,6 @@ private fun PlatformLiveParentCategoriesScreen(
         isEmpty = state.platformLiveParentCategories.isEmpty(),
         emptyMessage = "没有可用直播大分类",
         onRetry = actions::refreshPlatformLive,
-        headerAction = if (site?.id == "bilibili") {
-            {
-                val login = state.bilibiliLogin
-                val (statusText, statusColor) = bilibiliLoginStatusLine(login, state.bilibiliLoginStatusError)
-                Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(bottom = 18.dp)) {
-                    SettingsActionButton(
-                        text = when {
-                            login?.loggedIn == true -> "B站账号"
-                            login?.expired == true -> "重新扫码登录 B站"
-                            else -> "扫码登录 B站 · 看原画"
-                        },
-                        onClick = actions::openBilibiliLoginDialog,
-                        selected = login?.loggedIn == true,
-                    )
-                    Text(
-                        text = statusText,
-                        modifier = Modifier.padding(top = 6.dp, end = 6.dp),
-                        color = statusColor,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        } else {
-            null
-        },
     ) {
         itemsIndexed(
             state.platformLiveParentCategories,

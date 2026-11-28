@@ -187,6 +187,7 @@ data class TvBoxUiState(
     val bilibiliLoginDialogVisible: Boolean = false,
     val bilibiliLoginQrUrl: String? = null,
     val bilibiliLoginMessage: String = "",
+    val bilibiliLoginSwitching: Boolean = false, // 已登录时扫码换号：扫码成功才替换，关掉弹框保持原账号
     // 短视频：先选来源（小红书 / 抖音），目前只实现了小红书
     val shortVideoSourceSelected: Boolean = false,
     val xhsLogin: XhsLoginStatus? = null, // null：还没查到
@@ -476,6 +477,7 @@ class TvBoxViewModel(
     }
 
     fun openPlatformLive() {
+        refreshBilibiliLoginStatus() // 直播首页的“账号管理”要显示 B站 Cookie 是否有效
         _state.update {
             it.copy(
                 screen = TvScreen.PlatformLive,
@@ -1934,17 +1936,23 @@ class TvBoxViewModel(
     }
 
     /** 已登录时只显示账号和“退出登录”；未登录时取二维码并每 2 秒轮询，过期自动换新码。 */
-    fun openBilibiliLoginDialog() {
+    fun openBilibiliLoginDialog() = openBilibiliLoginDialog(switching = false)
+
+    /** 切换 B站账号：不先退出，扫新账号的码；成功后服务端才用新 Cookie 覆盖。 */
+    fun switchBilibiliAccount() = openBilibiliLoginDialog(switching = true)
+
+    private fun openBilibiliLoginDialog(switching: Boolean) {
         bilibiliLoginJob?.cancel()
-        val loggedIn = _state.value.bilibiliLogin?.loggedIn == true
+        val showAccountOnly = _state.value.bilibiliLogin?.loggedIn == true && !switching
         _state.update {
             it.copy(
                 bilibiliLoginDialogVisible = true,
+                bilibiliLoginSwitching = switching,
                 bilibiliLoginQrUrl = null,
-                bilibiliLoginMessage = if (loggedIn) "" else "正在获取二维码…",
+                bilibiliLoginMessage = if (showAccountOnly) "" else "正在获取二维码…",
             )
         }
-        if (loggedIn) return
+        if (showAccountOnly) return
         val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
         bilibiliLoginJob = viewModelScope.launch {
             try {
@@ -1962,7 +1970,7 @@ class TvBoxViewModel(
                                 _state.update { it.copy(bilibiliLoginQrUrl = null, bilibiliLoginMessage = poll.message) }
                                 refreshBilibiliLoginStatus()
                                 delay(1500)
-                                _state.update { it.copy(bilibiliLoginDialogVisible = false) }
+                                _state.update { it.copy(bilibiliLoginDialogVisible = false, bilibiliLoginSwitching = false) }
                                 return@launch
                             }
                             "expired" -> break // 换一张新二维码
@@ -1985,7 +1993,7 @@ class TvBoxViewModel(
 
     fun closeBilibiliLoginDialog() {
         bilibiliLoginJob?.cancel()
-        _state.update { it.copy(bilibiliLoginDialogVisible = false, bilibiliLoginQrUrl = null) }
+        _state.update { it.copy(bilibiliLoginDialogVisible = false, bilibiliLoginSwitching = false, bilibiliLoginQrUrl = null) }
     }
 
     fun logoutBilibili() {
