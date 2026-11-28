@@ -11,6 +11,9 @@ class LiveStreamTypeProbeTest {
         assertTrue(LiveStreamTypeProbe.needsProbe("https://tv.example.cn/608807420?token=1"))
         // 后缀写在参数里，播放器看不到
         assertTrue(LiveStreamTypeProbe.needsProbe("http://host:20247/migu?id=608807420.m3u8"))
+        // .php 跳转脚本，302 到 m3u8（河南卫视线路 1、2）
+        assertTrue(LiveStreamTypeProbe.needsProbe("http://lxajh.top/tv/hn.php?id=hnws"))
+        assertTrue(LiveStreamTypeProbe.needsProbe("https://tv1288.xyz/hntv.php?id=hnws"))
     }
 
     @Test
