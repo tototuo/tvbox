@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from xhs_short_video import INTERACT_APIS, XhsShortVideo, parse_feed_item, parse_interact, pick_video_stream
+from xhs_short_video import INTERACT_APIS, parse_comment, XhsShortVideo, parse_feed_item, parse_interact, pick_video_stream
 
 
 class XhsParsingTest(unittest.TestCase):
@@ -39,6 +39,18 @@ class XhsParsingTest(unittest.TestCase):
         )
         self.assertEqual(INTERACT_APIS["like"]("n1"), ("/api/sns/web/v1/note/like", {"note_oid": "n1"}))
         self.assertEqual(INTERACT_APIS["uncollect"]("n1"), ("/api/sns/web/v1/note/uncollect", {"note_ids": "n1"}))
+
+    def test_comment(self):
+        comment = parse_comment({
+            "id": "c1", "content": "好看", "like_count": "12", "create_time": 1795000000000, "ip_location": "浙江",
+            "sub_comment_count": "2", "user_info": {"nickname": "甲"},
+            "sub_comments": [{"content": "同意", "user_info": {"nickname": "乙"}}],
+        })
+        self.assertEqual(comment["user"], "甲")
+        self.assertEqual(comment["likes"], "12")
+        self.assertEqual(comment["location"], "浙江")
+        self.assertEqual(comment["replies"], [{"user": "乙", "content": "同意"}])
+        self.assertTrue(comment["time"])
 
     def test_not_installed_status(self):
         with tempfile.TemporaryDirectory() as directory:

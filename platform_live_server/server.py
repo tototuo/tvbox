@@ -517,6 +517,10 @@ def create_handler(service: LiveService):
                 return xhs.feed(query.get("cursor", [""])[0])
             if action == "video":
                 return xhs.video(self._single_query(query, "id"), query.get("token", [""])[0])
+            if action == "comments":
+                return xhs.comments(
+                    self._single_query(query, "id"), query.get("token", [""])[0], query.get("cursor", [""])[0],
+                )
             if action == "interact":
                 return xhs.interact(self._single_query(query, "id"), self._single_query(query, "action"))
             raise PlatformResolverError("接口不存在")

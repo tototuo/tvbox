@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.tvbox.app.data.AppSettingsRepository
 import com.tvbox.app.data.BilibiliLoginStatus
 import com.tvbox.app.data.DefaultShortVideoRepository
+import com.tvbox.app.data.ShortVideoComment
 import com.tvbox.app.data.ShortVideoItem
 import com.tvbox.app.data.ShortVideoPlay
 import com.tvbox.app.data.ShortVideoRepository
@@ -199,6 +200,13 @@ data class TvBoxUiState(
     val shortVideoLoading: Boolean = false,
     val shortVideoError: String? = null,
     val shortVideoPlay: ShortVideoPlay? = null, // 当前这条的播放地址
+    // 右侧评论区（蓝键打开，返回键关闭）
+    val shortVideoCommentsVisible: Boolean = false,
+    val shortVideoComments: List<ShortVideoComment> = emptyList(),
+    val shortVideoCommentsCursor: String = "",
+    val shortVideoCommentsHasMore: Boolean = false,
+    val shortVideoCommentsLoading: Boolean = false,
+    val shortVideoCommentsError: String? = null,
     val availableUpdate: AppUpdate? = null,
     val updateDialogVisible: Boolean = false,
     val updateChecking: Boolean = false,
@@ -277,6 +285,7 @@ class TvBoxViewModel(
     private var xhsLoginJob: Job? = null
     private var shortVideoFeedJob: Job? = null
     private var shortVideoPlayJob: Job? = null
+    private var shortVideoCommentsJob: Job? = null
     private val shortVideoPlayCache = mutableMapOf<String, ShortVideoPlay>() // 笔记 id → 播放地址（预取下一条）
     private val historyWriteMutex = Mutex()
     private var aiJob: Job? = null
@@ -539,7 +548,13 @@ class TvBoxViewModel(
             if (delta > 0) loadMoreShortVideos()
             return
         }
-        _state.update { it.copy(shortVideoIndex = next, shortVideoPlay = null, shortVideoError = null) }
+        shortVideoCommentsJob?.cancel()
+        _state.update {
+            it.copy(
+                shortVideoIndex = next, shortVideoPlay = null, shortVideoError = null,
+                shortVideoCommentsVisible = false, shortVideoComments = emptyList(), shortVideoCommentsLoading = false,
+            )
+        }
         if (next >= state.shortVideos.size - 3) loadMoreShortVideos()
         resolveCurrentShortVideo()
     }
@@ -587,6 +602,52 @@ class TvBoxViewModel(
         viewModelScope.launch {
             runCatching { shortVideoRepository.play(serviceUrl, item) }
                 .onSuccess { shortVideoPlayCache[item.id] = it }
+        }
+    }
+
+    /** 蓝键：打开 / 关闭右侧评论区。 */
+    fun toggleShortVideoComments() {
+        if (_state.value.shortVideoCommentsVisible) {
+            closeShortVideoComments()
+            return
+        }
+        _state.update {
+            it.copy(
+                shortVideoCommentsVisible = true, shortVideoComments = emptyList(), shortVideoCommentsCursor = "",
+                shortVideoCommentsHasMore = false, shortVideoCommentsError = null,
+            )
+        }
+        loadMoreShortVideoComments()
+    }
+
+    fun closeShortVideoComments() {
+        shortVideoCommentsJob?.cancel()
+        _state.update { it.copy(shortVideoCommentsVisible = false, shortVideoCommentsLoading = false) }
+    }
+
+    fun loadMoreShortVideoComments() {
+        val state = _state.value
+        val item = state.shortVideos.getOrNull(state.shortVideoIndex) ?: return
+        if (shortVideoCommentsJob?.isActive == true) return
+        if (state.shortVideoComments.isNotEmpty() && !state.shortVideoCommentsHasMore) return
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        _state.update { it.copy(shortVideoCommentsLoading = true, shortVideoCommentsError = null) }
+        shortVideoCommentsJob = viewModelScope.launch {
+            runCatching { shortVideoRepository.comments(serviceUrl, item, state.shortVideoCommentsCursor) }
+                .onSuccess { page ->
+                    _state.update {
+                        if (it.shortVideos.getOrNull(it.shortVideoIndex)?.id != item.id) it else it.copy(
+                            shortVideoComments = (it.shortVideoComments + page.comments).distinctBy { c -> c.id },
+                            shortVideoCommentsCursor = page.cursor,
+                            shortVideoCommentsHasMore = page.hasMore,
+                            shortVideoCommentsLoading = false,
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _state.update { it.copy(shortVideoCommentsLoading = false, shortVideoCommentsError = error.userMessage()) }
+                }
         }
     }
 
@@ -2215,8 +2276,10 @@ class TvBoxViewModel(
                 true
             }
             TvScreen.ShortVideo -> {
-                // 在小红书里按返回：回到来源选择页；在选择页按返回：回首页
-                if (current.shortVideoSourceSelected) {
+                // 评论区开着先关评论；在小红书里按返回：回到来源选择页；在选择页按返回：回首页
+                if (current.shortVideoCommentsVisible) {
+                    closeShortVideoComments()
+                } else if (current.shortVideoSourceSelected) {
                     _state.update { it.copy(shortVideoSourceSelected = false, xhsLoginDialogVisible = false) }
                 } else {
                     _state.update { it.copy(screen = TvScreen.Home) }

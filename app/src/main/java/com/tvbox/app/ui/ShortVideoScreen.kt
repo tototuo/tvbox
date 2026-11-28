@@ -61,6 +61,15 @@ import com.tvbox.app.ui.components.LoadingState
 import com.tvbox.app.ui.components.PageSurface
 import com.tvbox.app.ui.components.tvFocusScale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.tvbox.app.data.ShortVideoComment
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.fillMaxHeight
 
 private const val SHORT_VIDEO_SEEK_MS = 5_000L
 private const val SHORT_VIDEO_HINT_MS = 4_000L
@@ -230,6 +239,18 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     var hintVisible by remember { mutableStateOf(true) }
     var speedIndex by remember { mutableIntStateOf(0) } // 倍速，换视频后保持
     var okLongPressHandled by remember { mutableStateOf(false) }
+    val commentsListState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(state.shortVideoCommentsVisible) {
+        if (state.shortVideoCommentsVisible) commentsListState.scrollToItem(0)
+    }
+    // 评论滚到最后几条时自动加载下一页
+    LaunchedEffect(commentsListState, state.shortVideoComments.size) {
+        snapshotFlow { commentsListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { last ->
+                if (state.shortVideoCommentsVisible && last >= state.shortVideoComments.size - 3) actions.loadMoreShortVideoComments()
+            }
+    }
     // 底部视频信息：平时自动隐藏，按确认 / 换视频 / 点赞收藏 / 调倍速时显示几秒，暂停时一直显示
     var infoVisible by remember { mutableStateOf(true) }
     var infoShowCount by remember { mutableIntStateOf(0) }
@@ -337,8 +358,24 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                     AndroidKeyEvent.KEYCODE_MEDIA_REWIND -> { changeSpeed(-1); true }
                     AndroidKeyEvent.KEYCODE_PROG_RED -> { actions.toggleShortVideoLike(); true }
                     AndroidKeyEvent.KEYCODE_PROG_YELLOW -> { actions.toggleShortVideoCollect(); true }
-                    AndroidKeyEvent.KEYCODE_DPAD_UP -> { actions.switchShortVideo(-1); true }
-                    AndroidKeyEvent.KEYCODE_DPAD_DOWN -> { actions.switchShortVideo(1); true }
+                    // 评论区开着时上下键滚动评论，否则切换视频
+                    AndroidKeyEvent.KEYCODE_DPAD_UP -> {
+                        if (state.shortVideoCommentsVisible) {
+                            scope.launch { commentsListState.animateScrollToItem((commentsListState.firstVisibleItemIndex - 1).coerceAtLeast(0)) }
+                        } else {
+                            actions.switchShortVideo(-1)
+                        }
+                        true
+                    }
+                    AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (state.shortVideoCommentsVisible) {
+                            scope.launch { commentsListState.animateScrollToItem(commentsListState.firstVisibleItemIndex + 1) }
+                        } else {
+                            actions.switchShortVideo(1)
+                        }
+                        true
+                    }
+                    AndroidKeyEvent.KEYCODE_PROG_BLUE -> { actions.toggleShortVideoComments(); true }
                     AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> true
                     // 确认键：显示视频信息；遥控器的播放键才是暂停 / 继续
                     AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER -> { showInfo(); true }
@@ -436,10 +473,86 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                 )
             }
         }
+        if (state.shortVideoCommentsVisible) {
+            ShortVideoComments(state, commentsListState, Modifier.align(Alignment.CenterEnd))
+        }
         if (hintVisible) {
             ShortVideoChip(
-                "上下键切换 · 左右键快退 / 快进 · 确认键看信息 · 播放键暂停 · 快进键倍速 · 红键（或长按确认）点赞 · 黄键收藏",
+                "上下键切换 · 左右键快退 / 快进 · 确认键看信息 · 播放键暂停 · 快进键倍速 · 红键（或长按确认）点赞 · 黄键收藏 · 蓝键评论",
                 Modifier.align(Alignment.TopCenter).padding(top = 24.dp),
+            )
+        }
+    }
+}
+
+/** 右侧评论区：上下键滚动，返回键 / 蓝键关闭。 */
+@Composable
+private fun ShortVideoComments(state: TvBoxUiState, listState: LazyListState, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(440.dp)
+            .background(Color(0xE6101010))
+            .padding(horizontal = 22.dp, vertical = 20.dp),
+    ) {
+        Text("评论", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(
+            text = "上下键滚动 · 返回键关闭",
+            modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
+            color = Color(0xFF999999),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        val error = state.shortVideoCommentsError
+        when {
+            state.shortVideoComments.isEmpty() && state.shortVideoCommentsLoading ->
+                CircularProgressIndicator(modifier = Modifier.padding(top = 24.dp).align(Alignment.CenterHorizontally))
+            state.shortVideoComments.isEmpty() && error != null -> Text(error, color = MaterialTheme.colorScheme.tertiary)
+            state.shortVideoComments.isEmpty() -> Text("还没有评论", color = Color(0xFFBBBBBB))
+            else -> LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                items(state.shortVideoComments, key = { it.id }) { comment -> ShortVideoCommentRow(comment) }
+                item {
+                    Text(
+                        text = when {
+                            state.shortVideoCommentsLoading -> "正在加载…"
+                            state.shortVideoCommentsHasMore -> ""
+                            else -> "没有更多评论了"
+                        },
+                        color = Color(0xFF888888),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortVideoCommentRow(comment: ShortVideoComment) {
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(comment.user, color = Color(0xFFBBBBBB), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+            Text(
+                listOf(comment.time, comment.location).filter { it.isNotBlank() }.joinToString(" · "),
+                color = Color(0xFF777777),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Text(comment.content, modifier = Modifier.padding(top = 3.dp), color = Color.White, style = MaterialTheme.typography.bodyLarge)
+        val replies = if (comment.replyCount.isNotBlank() && comment.replyCount != "0") "   回复 ${comment.replyCount}" else ""
+        Text(
+            text = "♥ ${comment.likes}$replies",
+            modifier = Modifier.padding(top = 3.dp),
+            color = Color(0xFF888888),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        comment.replies.forEach { reply ->
+            Text(
+                text = "${reply.user}：${reply.content}",
+                modifier = Modifier.padding(start = 14.dp, top = 4.dp),
+                color = Color(0xFFAAAAAA),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -481,6 +594,7 @@ private val SHORT_VIDEO_KEYS = setOf(
     AndroidKeyEvent.KEYCODE_MEDIA_REWIND,
     AndroidKeyEvent.KEYCODE_PROG_RED,
     AndroidKeyEvent.KEYCODE_PROG_YELLOW,
+    AndroidKeyEvent.KEYCODE_PROG_BLUE,
 )
 
 /** 小红书扫码登录：二维码由解析服务向小红书申请，登录 Cookie 只保存在服务端。 */

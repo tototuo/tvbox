@@ -190,6 +190,20 @@ class XhsShortVideo:
                 raise PlatformResolverError("这条笔记没有可播放的视频")
             return {**play, **parse_interact(note.get("interact_info") or {}), "headers": PLAY_HEADERS}
 
+    def comments(self, note_id: str, xsec_token: str, cursor: str = "") -> dict[str, object]:
+        """一级评论（每页约 10 条），附带前几条楼中楼回复。"""
+        with self._lock:
+            apis = self._ensure_apis()
+            ok, msg, res = apis.get_note_out_comment(note_id, cursor, xsec_token)
+            if not ok:
+                raise PlatformResolverError(f"小红书评论获取失败：{msg}")
+            data = (res or {}).get("data") or {}
+            return {
+                "comments": [parse_comment(item) for item in data.get("comments") or [] if isinstance(item, dict)],
+                "cursor": str(data.get("cursor") or ""),
+                "hasMore": bool(data.get("has_more")),
+            }
+
     def interact(self, note_id: str, action: str) -> dict[str, object]:
         """点赞 / 取消点赞 / 收藏 / 取消收藏。Spider_XHS 没有这几个写接口，用它的通用签名自己发。"""
         api, data = INTERACT_APIS[action](note_id) if action in INTERACT_APIS else (None, None)
@@ -223,6 +237,25 @@ def parse_interact(info: dict) -> dict[str, object]:
         "collected": bool(info.get("collected")),
         "likedCount": str(info.get("liked_count") or "0"),
         "collectedCount": str(info.get("collected_count") or "0"),
+    }
+
+
+def parse_comment(item: dict) -> dict[str, object]:
+    user = item.get("user_info") or {}
+    created = item.get("create_time") or 0
+    return {
+        "id": str(item.get("id") or ""),
+        "user": str(user.get("nickname") or ""),
+        "content": str(item.get("content") or ""),
+        "likes": str(item.get("like_count") or "0"),
+        "time": time.strftime("%m-%d", time.localtime(int(created) / 1000)) if created else "",
+        "location": str(item.get("ip_location") or ""),
+        "replyCount": str(item.get("sub_comment_count") or "0"),
+        "replies": [
+            {"user": str((sub.get("user_info") or {}).get("nickname") or ""), "content": str(sub.get("content") or "")}
+            for sub in (item.get("sub_comments") or [])[:3]
+            if isinstance(sub, dict)
+        ],
     }
 
 

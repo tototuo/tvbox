@@ -18,6 +18,7 @@ interface ShortVideoRepository {
     suspend fun logout(serviceUrl: String)
     suspend fun feed(serviceUrl: String, cursor: String): ShortVideoPage
     suspend fun play(serviceUrl: String, item: ShortVideoItem): ShortVideoPlay
+    suspend fun comments(serviceUrl: String, item: ShortVideoItem, cursor: String): ShortVideoCommentPage
     /** action：like / unlike / collect / uncollect */
     suspend fun interact(serviceUrl: String, noteId: String, action: String)
 }
@@ -67,6 +68,28 @@ data class ShortVideoPlay(
 )
 
 @Serializable
+data class ShortVideoReply(val user: String = "", val content: String = "")
+
+@Serializable
+data class ShortVideoComment(
+    val id: String = "",
+    val user: String = "",
+    val content: String = "",
+    val likes: String = "",
+    val time: String = "",
+    val location: String = "",
+    val replyCount: String = "",
+    val replies: List<ShortVideoReply> = emptyList(),
+)
+
+@Serializable
+data class ShortVideoCommentPage(
+    val comments: List<ShortVideoComment> = emptyList(),
+    val cursor: String = "",
+    val hasMore: Boolean = false,
+)
+
+@Serializable
 private data class ShortVideoError(val error: String = "")
 
 class DefaultShortVideoRepository : ShortVideoRepository {
@@ -98,6 +121,11 @@ class DefaultShortVideoRepository : ShortVideoRepository {
 
     override suspend fun play(serviceUrl: String, item: ShortVideoItem): ShortVideoPlay =
         json.decodeFromString(get(serviceUrl, "v1/xhs/video?id=${encode(item.id)}&token=${encode(item.xsecToken)}"))
+
+    override suspend fun comments(serviceUrl: String, item: ShortVideoItem, cursor: String): ShortVideoCommentPage =
+        json.decodeFromString(
+            get(serviceUrl, "v1/xhs/comments?id=${encode(item.id)}&token=${encode(item.xsecToken)}&cursor=${encode(cursor)}"),
+        )
 
     override suspend fun interact(serviceUrl: String, noteId: String, action: String) {
         get(serviceUrl, "v1/xhs/interact?id=${encode(noteId)}&action=${encode(action)}")
