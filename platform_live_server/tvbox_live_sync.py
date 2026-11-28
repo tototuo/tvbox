@@ -201,7 +201,8 @@ class Checker:
     def _check(self, url: str) -> float | None:
         data, total, elapsed, final_url = self.download(url)
         if not data[:PROBE_BYTES].lstrip().startswith(b"#EXTM3U"):
-            return total / elapsed if looks_like_media(data) else None  # flv / ts 直连
+            ok = looks_like_media(data) and tv_can_play_audio(data)
+            return total / elapsed if ok else None  # flv / ts 直连
         playlist = data.decode("utf-8", "replace")
         playlist_url = final_url
         for _ in range(3):  # 主列表 → 子列表，最多跟两层
@@ -217,7 +218,7 @@ class Checker:
                 if is_encrypted(playlist):  # 加密分片是随机字节，只要求不是文字 / 网页
                     ok = bool(segment) and not looks_like_text(segment)
                 else:
-                    ok = looks_like_media(segment)
+                    ok = looks_like_media(segment) and tv_can_play_audio(segment)
                 if not ok:
                     return None
                 # 等一个分片时长再拉一次，直播的列表一定会变；不变就是死缓存
@@ -283,6 +284,60 @@ def looks_like_text(data: bytes) -> bool:
     except UnicodeDecodeError:
         return False
     return True
+
+
+# TS 节目表（PMT）里的音频 stream_type
+TS_MPEG_AUDIO = {0x03, 0x04}  # MPEG-1/2 音频（MP2）：索尼电视的 MP2 解码器不支持双声道，播不出来
+TS_AUDIO_TYPES = TS_MPEG_AUDIO | {0x0F, 0x11, 0x81, 0x87, 0x06}  # + AAC、LATM、AC3、E-AC3、私有（常见 AC3）
+
+
+def ts_audio_stream_types(data: bytes) -> set[int] | None:
+    """从 TS 数据里找 PAT → PMT，返回音频 stream_type 集合；找不到 PMT 返回 None。"""
+    start = next((i for i in range(min(len(data), TS_PACKET)) if data[i] == 0x47
+                  and (i + TS_PACKET >= len(data) or data[i + TS_PACKET] == 0x47)), None)
+    if start is None:
+        return None
+    pmt_pids: set[int] = set()
+    for offset in range(start, len(data) - TS_PACKET + 1, TS_PACKET):
+        packet = data[offset:offset + TS_PACKET]
+        if packet[0] != 0x47 or not packet[1] & 0x40:  # 只看 payload_unit_start 的包（表的开头）
+            continue
+        pid = ((packet[1] & 0x1F) << 8) | packet[2]
+        if pid != 0 and pid not in pmt_pids:
+            continue
+        payload = 4
+        if packet[3] & 0x20:  # 有 adaptation field
+            payload += 1 + packet[4]
+        if payload >= TS_PACKET:
+            continue
+        section = packet[payload + 1 + packet[payload]:]  # 跳过 pointer_field
+        if len(section) < 12:
+            continue
+        section_length = ((section[1] & 0x0F) << 8) | section[2]
+        end = min(len(section), 3 + section_length - 4)  # 去掉 CRC
+        if pid == 0 and section[0] == 0x00:  # PAT
+            for i in range(8, end - 3, 4):
+                program = (section[i] << 8) | section[i + 1]
+                if program != 0:
+                    pmt_pids.add(((section[i + 2] & 0x1F) << 8) | section[i + 3])
+        elif section[0] == 0x02:  # PMT
+            info_length = ((section[10] & 0x0F) << 8) | section[11]
+            i = 12 + info_length
+            types: set[int] = set()
+            while i + 5 <= end:
+                stream_type = section[i]
+                es_info_length = ((section[i + 3] & 0x0F) << 8) | section[i + 4]
+                if stream_type in TS_AUDIO_TYPES:
+                    types.add(stream_type)
+                i += 5 + es_info_length
+            return types
+    return None
+
+
+def tv_can_play_audio(data: bytes) -> bool:
+    """TS 流的音频只有 MP2 时电视播不了（实测索尼 BRAVIA 卡住被切走）；其他格式、读不出节目表的都放行。"""
+    types = ts_audio_stream_types(data)
+    return not types or not types <= TS_MPEG_AUDIO
 
 
 def looks_like_media(data: bytes) -> bool:

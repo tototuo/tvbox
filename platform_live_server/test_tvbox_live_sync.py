@@ -85,6 +85,36 @@ class LivenessTest(unittest.TestCase):
         self.assertEqual(pairs, [("浙江经视", "http://a/1.m3u8"), ("浙江经视", "https://b/2.m3u8")])
 
 
+def ts_packet(pid: int, section: bytes) -> bytes:
+    body = bytes([0x47, 0x40 | (pid >> 8), pid & 0xFF, 0x10, 0x00]) + section
+    return body + b"\xff" * (188 - len(body))
+
+
+def pat(pmt_pid: int) -> bytes:
+    body = bytes([0x00, 0x01, 0xC1, 0x00, 0x00, 0x00, 0x01, 0xE0 | (pmt_pid >> 8), pmt_pid & 0xFF])
+    return bytes([0x00, 0xB0, len(body) + 4]) + body + b"\x00" * 4
+
+
+def pmt(*stream_types: int) -> bytes:
+    streams = b"".join(bytes([st, 0xE1, 0x00 + i, 0xF0, 0x00]) for i, st in enumerate(stream_types))
+    body = bytes([0x00, 0x01, 0xC1, 0x00, 0x00, 0xE1, 0x00, 0xF0, 0x00]) + streams
+    return bytes([0x02, 0xB0, len(body) + 4]) + body + b"\x00" * 4
+
+
+class AudioCodecTest(unittest.TestCase):
+    def test_mp2_only_is_rejected(self):
+        data = ts_packet(0, pat(0x1000)) + ts_packet(0x1000, pmt(0x1B, 0x03))  # H.264 + MP2
+        self.assertEqual(tvbox_live_sync.ts_audio_stream_types(data), {0x03})
+        self.assertFalse(tvbox_live_sync.tv_can_play_audio(data))
+
+    def test_aac_and_unknown_are_allowed(self):
+        aac = ts_packet(0, pat(0x1000)) + ts_packet(0x1000, pmt(0x1B, 0x0F))
+        self.assertTrue(tvbox_live_sync.tv_can_play_audio(aac))
+        mixed = ts_packet(0, pat(0x1000)) + ts_packet(0x1000, pmt(0x1B, 0x03, 0x0F))  # MP2 + AAC 两条音轨
+        self.assertTrue(tvbox_live_sync.tv_can_play_audio(mixed))
+        self.assertTrue(tvbox_live_sync.tv_can_play_audio(b"FLV\x01"))  # 非 TS 不判
+
+
 class ExtraGroupTest(unittest.TestCase):
     def test_picks_matching_channels_merges_aliases_and_orders(self):
         group = tvbox_live_sync.EXTRA_GROUPS[0]
