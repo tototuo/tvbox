@@ -958,6 +958,15 @@ class TvBoxViewModel(
         _state.update { it.copy(screen = TvScreen.History) }
     }
 
+    fun deleteHistoryItem(item: WatchHistoryItem) {
+        viewModelScope.launch {
+            historyWriteMutex.withLock {
+                runCatching { historyRepository.deleteItem(item.apiLineId, item.movieId) }
+                    .onSuccess { history -> _state.update { it.copy(historyItems = history) } }
+            }
+        }
+    }
+
     fun clearHistory() {
         viewModelScope.launch {
             runCatching { historyRepository.clearHistory() }

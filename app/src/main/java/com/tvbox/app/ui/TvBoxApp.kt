@@ -1,5 +1,6 @@
 ﻿package com.tvbox.app.ui
 
+import com.tvbox.app.domain.WatchHistoryItem
 import android.view.KeyEvent as AndroidKeyEvent
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
@@ -613,9 +614,38 @@ private fun HistoryScreen(
 ) {
     PageSurface { padding ->
         var confirmClearHistory by remember { mutableStateOf(false) }
+        var pendingDelete by remember { mutableStateOf<WatchHistoryItem?>(null) }
+        var focusAfterDelete by remember { mutableStateOf<String?>(null) }
         val historyGrid = rememberLazyGridState()
         val historyFocus = rememberReturnFocus()
         RestoreGridFocus(historyFocus, historyGrid, state.historyItems.mapIndexed { index, item -> "${item.apiLineId}:${item.movieId}" to index })
+        pendingDelete?.let { target ->
+            TvConfirmDialog(
+                title = "删除观看记录",
+                message = "确定删除《${target.movieName}》的观看记录吗？其他记录不受影响。",
+                confirmText = "删除",
+                onConfirm = {
+                    // 删完把光标放到它后面那一条（没有就前一条），避免焦点丢失
+                    val items = state.historyItems
+                    val index = items.indexOf(target)
+                    val neighbor = items.getOrNull(index + 1) ?: items.getOrNull(index - 1)
+                    focusAfterDelete = neighbor?.let { "${it.apiLineId}:${it.movieId}" }
+                    pendingDelete = null
+                    actions.deleteHistoryItem(target)
+                },
+                onDismiss = { pendingDelete = null },
+            )
+        }
+        LaunchedEffect(state.historyItems.size) {
+            val key = focusAfterDelete ?: return@LaunchedEffect
+            repeat(12) {
+                withFrameNanos { }
+                if (historyFocus.request(key)) {
+                    focusAfterDelete = null
+                    return@LaunchedEffect
+                }
+            }
+        }
         if (confirmClearHistory) {
             TvConfirmDialog(
                 title = "清空历史",
@@ -644,7 +674,7 @@ private fun HistoryScreen(
                         style = MaterialTheme.typography.headlineLarge,
                     )
                     Text(
-                        text = "观看记录：继续上次的线路、集数和播放进度",
+                        text = "观看记录：继续上次的线路、集数和播放进度；长按确认键或按菜单键可删除单条",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -683,7 +713,8 @@ private fun HistoryScreen(
                             historyFocus.mark("${item.apiLineId}:${item.movieId}", state.historyItems.indexOf(item))
                             actions.resumeHistory(item, TvScreen.History)
                         },
-                            modifier = historyFocus.modifier("${item.apiLineId}:${item.movieId}", state.historyItems.indexOf(item)))
+                            modifier = historyFocus.modifier("${item.apiLineId}:${item.movieId}", state.historyItems.indexOf(item)),
+                            onLongClick = { pendingDelete = item })
                     }
                 }
             }

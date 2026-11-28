@@ -1,5 +1,9 @@
 ﻿package com.tvbox.app.ui.components
 
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import android.view.KeyEvent as AndroidKeyEvent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -573,15 +577,40 @@ fun HistoryItemCard(
     item: WatchHistoryItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null, // 长按确认键或菜单键（历史页：删除这一条）
 ) {
     val shape = RoundedCornerShape(8.dp)
     var focused by remember { mutableStateOf(false) }
+    var longPressHandled by remember { mutableStateOf(false) }
     Column(
         modifier = modifier
             .tvFocusScale(shape = shape)
             .clip(shape)
             .onFocusChanged { focused = it.isFocused || it.hasFocus }
             .background(if (focused) Color(0xFF252525) else MaterialTheme.colorScheme.surface)
+            .onPreviewKeyEvent { event ->
+                if (onLongClick == null) return@onPreviewKeyEvent false
+                val native = event.nativeKeyEvent
+                val isOk = native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER || native.keyCode == AndroidKeyEvent.KEYCODE_ENTER
+                when {
+                    native.keyCode == AndroidKeyEvent.KEYCODE_MENU -> {
+                        if (event.type == KeyEventType.KeyUp) onLongClick()
+                        true
+                    }
+                    isOk && event.type == KeyEventType.KeyDown && native.repeatCount > 0 -> {
+                        if (!longPressHandled) {
+                            longPressHandled = true
+                            onLongClick()
+                        }
+                        true
+                    }
+                    isOk && event.type == KeyEventType.KeyUp && longPressHandled -> {
+                        longPressHandled = false
+                        true // 长按松开不再当作点击（继续播放）
+                    }
+                    else -> false
+                }
+            }
             .clickable(onClick = onClick)
             .focusable(),
     ) {
