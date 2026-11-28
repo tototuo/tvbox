@@ -876,15 +876,28 @@ private fun PlatformLivePlayerBadge(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            text = stream?.let {
-                "${it.quality} / ${it.protocol.uppercase()} / ${it.activeCandidate.cdn} ${it.activeCandidateIndex + 1}/${it.candidates.size}"
-            } ?: room.anchor,
-            color = Color.LightGray,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        // 主播名单独一行，解析出播放地址后也一直显示
+        val anchor = stream?.anchor?.takeIf { it.isNotBlank() } ?: room.anchor
+        if (anchor.isNotBlank()) {
+            Text(
+                text = "主播：$anchor",
+                modifier = Modifier.padding(top = 2.dp),
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        stream?.let {
+            Text(
+                text = "${it.quality} / ${it.protocol.uppercase()} / ${it.activeCandidate.cdn} ${it.activeCandidateIndex + 1}/${it.candidates.size}",
+                modifier = Modifier.padding(top = 2.dp),
+                color = Color.LightGray,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (error != null) {
             Text(
                 text = error,
