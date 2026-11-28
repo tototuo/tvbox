@@ -311,12 +311,18 @@ def first_uri(playlist: str) -> str | None:
     return None
 
 
+SOURCE_MAX_BYTES = 8 * 1024 * 1024  # 远程源 2026-11 已经 500KB，原来 512KB 的上限会把后半截频道截掉
+SOURCE_TIMEOUT = 30.0  # 作者的源拉一次 2~7 秒，按检测线路的 8 秒超时经常失败
+
+
 def download_source(sources: list[str], timeout: float) -> tuple[str, str]:
-    checker = Checker(timeout)
+    checker = Checker(max(timeout, SOURCE_TIMEOUT))
     last_error: Exception | None = None
     for source in sources:
         try:
-            data, _ = checker.fetch(source)
+            data, _ = checker.fetch(source, SOURCE_MAX_BYTES)
+            if len(data) >= SOURCE_MAX_BYTES:
+                raise ValueError(f"直播源超过 {SOURCE_MAX_BYTES // 1024 // 1024}MB，可能被截断")
             text = data.decode("utf-8-sig", "replace")
             if parse_entries(text):
                 return source, text

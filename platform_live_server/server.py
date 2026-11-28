@@ -97,7 +97,17 @@ class LiveSyncRunner:
         try:
             tvbox_live_sync.main(["--output", str(self.output), *(["--force"] if force else [])])
         except BaseException as error:  # noqa: BLE001 - SystemExit / 网络错误都不能让线程退出
-            tvbox_live_sync.log(f"{time.strftime('%Y-%m-%d %H:%M:%S')} 同步失败：{error!r}")
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            tvbox_live_sync.log(f"{stamp} 同步失败：{error!r}")
+            # 写进状态，Homepage 卡片能看到失败（上次的统计和直播源保留不动）
+            status_path = str(self.data_dir / "live.status.json")
+            try:
+                tvbox_live_sync.save_status(
+                    status_path, tvbox_live_sync.read_status(status_path),
+                    checkedAt=stamp, lastResult=f"失败：{str(error)[:60]}",
+                )
+            except OSError:
+                pass
         finally:
             self._run_lock.release()
         self._mirror()

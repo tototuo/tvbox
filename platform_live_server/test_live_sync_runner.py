@@ -54,6 +54,8 @@ class LiveSyncRunnerTest(unittest.TestCase):
                 mock.patch.object(server.tvbox_live_sync, "log") as log:
             runner.run_once()  # 不抛异常
         self.assertIn("同步失败", log.call_args[0][0])
+        status = json.loads((data / "live.status.json").read_text())
+        self.assertTrue(status["lastResult"].startswith("失败：网络断了"))
 
 
 if __name__ == "__main__":
