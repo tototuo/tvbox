@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -155,7 +156,7 @@ private fun PlatformLiveSitesScreen(
     }
 }
 
-/** 直播账号管理：每个平台一行，显示登录状态（B站会实时检测 Cookie 是否有效）和可执行的操作。 */
+/** 直播账号管理：每个平台一块——第一行平台名，第二行状态（B站实时检测 Cookie），下面一行操作按钮。 */
 @Composable
 private fun PlatformLiveAccountsDialog(state: TvBoxUiState, actions: TvBoxViewModel, onDismiss: () -> Unit) {
     val login = state.bilibiliLogin
@@ -164,21 +165,25 @@ private fun PlatformLiveAccountsDialog(state: TvBoxUiState, actions: TvBoxViewMo
         onDismissRequest = onDismiss,
         title = { Text("账号管理") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.width(620.dp)) {
-                LiveAccountRow("哔哩哔哩", bilibiliStatus, bilibiliColor) {
-                    SettingsActionButton(text = "重新检测", onClick = actions::refreshBilibiliLoginStatus)
+            Column(modifier = Modifier.width(640.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                LiveAccountBlock(platform = "哔哩哔哩", status = bilibiliStatus, statusColor = bilibiliColor) {
                     if (login?.loggedIn == true) {
                         SettingsActionButton(text = "切换账号", onClick = actions::switchBilibiliAccount)
                         SettingsActionButton(text = "退出登录", onClick = actions::logoutBilibili)
                     } else {
                         SettingsActionButton(text = "扫码登录", onClick = actions::openBilibiliLoginDialog)
                     }
+                    SettingsActionButton(text = "重新检测", onClick = actions::refreshBilibiliLoginStatus)
                 }
-                listOf("斗鱼", "虎牙", "抖音", "快手").forEach { name ->
-                    LiveAccountRow(name, "未实现", MaterialTheme.colorScheme.onSurfaceVariant) {}
-                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                LiveAccountBlock(
+                    platform = "斗鱼 · 虎牙 · 抖音 · 快手",
+                    status = "未实现（不登录也能看，部分平台画质受限）",
+                    statusColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                 Text(
-                    "登录后 B站直播可以看原画 / 蓝光。登录信息只保存在解析服务那台电脑上；切换账号扫码成功后才替换当前账号。",
+                    text = "登录后 B站直播可以看原画 / 蓝光。登录信息只保存在解析服务那台电脑上；切换账号扫码成功后才替换当前账号。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -189,13 +194,22 @@ private fun PlatformLiveAccountsDialog(state: TvBoxUiState, actions: TvBoxViewMo
 }
 
 @Composable
-private fun LiveAccountRow(platform: String, status: String, statusColor: Color, actionsContent: @Composable () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(platform, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(status, color = statusColor, style = MaterialTheme.typography.bodyMedium)
+private fun LiveAccountBlock(
+    platform: String,
+    status: String,
+    statusColor: Color,
+    actionsContent: (@Composable () -> Unit)? = null,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+        Text(platform, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(status, color = statusColor, style = MaterialTheme.typography.bodyMedium)
+        if (actionsContent != null) {
+            Row(
+                modifier = Modifier.padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) { actionsContent() }
         }
-        actionsContent()
     }
 }
 
