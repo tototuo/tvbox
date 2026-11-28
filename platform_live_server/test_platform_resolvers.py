@@ -3,6 +3,8 @@ import hashlib
 import json
 import time
 import unittest
+
+from platform_common import PlatformResolverError
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -125,6 +127,16 @@ class DouyinResolverTest(unittest.TestCase):
 class KuaishouResolverTest(unittest.TestCase):
     def test_kww_fallback_from_kwfv1(self):
         self.assertEqual(KuaishouResolver._resolve_server_kww({"kwfv1": "abc%2B123"}), "abc+123###ssrc")
+
+    def test_risk_control_is_not_reported_as_offline(self):
+        resolver = KuaishouResolver()
+        html = 'window.__INITIAL_STATE__={"liveroom":{"playList":[{"liveStream":{},"author":{},"isLiving":false,'
+        html += '"errorType":{"type":2,"title":"请求过快，请稍后重试"}}]}};'
+        with patch.object(resolver, "_get_text", return_value=html):
+            with self.assertRaises(PlatformResolverError) as raised:
+                resolver.resolve("QI711000")
+        self.assertIn("快手限制了访问", str(raised.exception))
+        self.assertNotIn("未开播", str(raised.exception))
 
     def test_initial_state_and_quality_grouping(self):
         html = '<script>window.__INITIAL_STATE__ = {"liveroom":{"playList":[{"liveStream":{"id":"x","playUrls":{"high":{"level":4,"name":"蓝光","url":"https://high.flv"},"low":{"level":1,"url":"https://low.flv"}}}}]}};</script>'

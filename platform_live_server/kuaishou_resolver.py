@@ -186,6 +186,11 @@ class KuaishouResolver:
             raise PlatformResolverError("快手直播间未返回播放信息")
         rooms = [item for item in play_list if isinstance(item, dict)]
         selected = next((item for item in rooms if self._is_live(item)), rooms[0] if rooms else {})
+        # 快手风控：匿名访问会返回 errorType（“请求过快，请稍后重试”），不是没开播
+        error_type = selected.get("errorType") if isinstance(selected.get("errorType"), dict) else None
+        if not self._is_live(selected) and error_type:
+            reason = text(error_type.get("title"), "访问受限")
+            raise PlatformResolverError(f"快手限制了访问（{reason}），匿名访问被风控，暂时无法播放")
         if not self._is_live(selected):
             raise PlatformResolverError(f"房间未开播：{self._room_title(selected) or room_id}")
         stream = selected.get("liveStream") if isinstance(selected.get("liveStream"), dict) else selected
