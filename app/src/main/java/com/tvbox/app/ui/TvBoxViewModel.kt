@@ -4,6 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tvbox.app.data.AppSettingsRepository
 import com.tvbox.app.data.BilibiliLoginStatus
+import com.tvbox.app.data.DefaultShortVideoRepository
+import com.tvbox.app.data.ShortVideoItem
+import com.tvbox.app.data.ShortVideoPlay
+import com.tvbox.app.data.ShortVideoRepository
+import com.tvbox.app.data.XhsLoginStatus
 import com.tvbox.app.BuildConfig
 import com.tvbox.app.data.AiConfigServer
 import com.tvbox.app.data.AiPromptsConfigServer
@@ -82,6 +87,7 @@ enum class TvScreen {
     Player,
     Live,
     PlatformLive,
+    ShortVideo,
     Settings,
     AiRecommend,
 }
@@ -180,6 +186,18 @@ data class TvBoxUiState(
     val bilibiliLoginDialogVisible: Boolean = false,
     val bilibiliLoginQrUrl: String? = null,
     val bilibiliLoginMessage: String = "",
+    // 短视频（小红书）
+    val xhsLogin: XhsLoginStatus? = null, // null：还没查到
+    val xhsLoginError: String? = null,
+    val xhsLoginDialogVisible: Boolean = false,
+    val xhsLoginQrUrl: String? = null,
+    val xhsLoginMessage: String = "",
+    val shortVideos: List<ShortVideoItem> = emptyList(),
+    val shortVideoIndex: Int = 0,
+    val shortVideoCursor: String = "",
+    val shortVideoLoading: Boolean = false,
+    val shortVideoError: String? = null,
+    val shortVideoPlay: ShortVideoPlay? = null, // 当前这条的播放地址
     val availableUpdate: AppUpdate? = null,
     val updateDialogVisible: Boolean = false,
     val updateChecking: Boolean = false,
@@ -254,6 +272,11 @@ class TvBoxViewModel(
     private var platformLiveRecoveryInProgress = false
     private val platformLiveFavoritesMutex = Mutex()
     private var bilibiliLoginJob: Job? = null
+    private val shortVideoRepository: ShortVideoRepository = DefaultShortVideoRepository()
+    private var xhsLoginJob: Job? = null
+    private var shortVideoFeedJob: Job? = null
+    private var shortVideoPlayJob: Job? = null
+    private val shortVideoPlayCache = mutableMapOf<String, ShortVideoPlay>() // 笔记 id → 播放地址（预取下一条）
     private val historyWriteMutex = Mutex()
     private var aiJob: Job? = null
     private var updateJob: Job? = null
@@ -456,6 +479,170 @@ class TvBoxViewModel(
             }
         } else if (_state.value.platformLiveSites.isEmpty()) {
             loadPlatformLiveSites()
+        }
+    }
+
+    fun openShortVideo() {
+        _state.update { it.copy(screen = TvScreen.ShortVideo, shortVideoError = null) }
+        refreshXhsLoginStatus(loadFeedIfLoggedIn = true)
+    }
+
+    private fun refreshXhsLoginStatus(loadFeedIfLoggedIn: Boolean = false) {
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        _state.update { it.copy(xhsLoginError = null) }
+        viewModelScope.launch {
+            runCatching { shortVideoRepository.loginStatus(serviceUrl) }
+                .onSuccess { status ->
+                    _state.update { it.copy(xhsLogin = status) }
+                    if (loadFeedIfLoggedIn && status.loggedIn && _state.value.shortVideos.isEmpty()) loadMoreShortVideos()
+                }
+                .onFailure { error -> _state.update { it.copy(xhsLoginError = error.userMessage()) } }
+        }
+    }
+
+    fun loadMoreShortVideos() {
+        if (shortVideoFeedJob?.isActive == true) return
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        _state.update { it.copy(shortVideoLoading = true, shortVideoError = null) }
+        shortVideoFeedJob = viewModelScope.launch {
+            runCatching { shortVideoRepository.feed(serviceUrl, _state.value.shortVideoCursor) }
+                .onSuccess { page ->
+                    val wasEmpty = _state.value.shortVideos.isEmpty()
+                    _state.update { state ->
+                        state.copy(
+                            shortVideos = (state.shortVideos + page.items).distinctBy { it.id },
+                            shortVideoCursor = page.cursor,
+                            shortVideoLoading = false,
+                            shortVideoError = if (state.shortVideos.isEmpty() && page.items.isEmpty()) "推荐里暂时没有视频，稍后再试" else null,
+                        )
+                    }
+                    if (wasEmpty) resolveCurrentShortVideo()
+                }
+                .onFailure { error ->
+                    _state.update { it.copy(shortVideoLoading = false, shortVideoError = error.userMessage()) }
+                }
+        }
+    }
+
+    /** 上下键切换；快到列表末尾时预加载下一页。 */
+    fun switchShortVideo(delta: Int) {
+        val state = _state.value
+        if (state.shortVideos.isEmpty()) return
+        val next = (state.shortVideoIndex + delta).coerceIn(0, state.shortVideos.lastIndex)
+        if (next == state.shortVideoIndex) {
+            if (delta > 0) loadMoreShortVideos()
+            return
+        }
+        _state.update { it.copy(shortVideoIndex = next, shortVideoPlay = null, shortVideoError = null) }
+        if (next >= state.shortVideos.size - 3) loadMoreShortVideos()
+        resolveCurrentShortVideo()
+    }
+
+    /** 播放失败（地址过期等）：丢掉缓存重新解析一次，还不行就跳到下一条。 */
+    fun onShortVideoPlaybackError() {
+        val item = _state.value.shortVideos.getOrNull(_state.value.shortVideoIndex) ?: return
+        if (shortVideoPlayCache.remove(item.id) != null) {
+            resolveCurrentShortVideo()
+        } else {
+            switchShortVideo(1)
+        }
+    }
+
+    private fun resolveCurrentShortVideo() {
+        val state = _state.value
+        val item = state.shortVideos.getOrNull(state.shortVideoIndex) ?: return
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        shortVideoPlayJob?.cancel()
+        shortVideoPlayCache[item.id]?.let { cached ->
+            _state.update { it.copy(shortVideoPlay = cached) }
+            prefetchShortVideo(state.shortVideoIndex + 1)
+            return
+        }
+        shortVideoPlayJob = viewModelScope.launch {
+            runCatching { shortVideoRepository.play(serviceUrl, item) }
+                .onSuccess { play ->
+                    shortVideoPlayCache[item.id] = play
+                    if (_state.value.shortVideos.getOrNull(_state.value.shortVideoIndex)?.id == item.id) {
+                        _state.update { it.copy(shortVideoPlay = play, shortVideoError = null) }
+                    }
+                    prefetchShortVideo(_state.value.shortVideoIndex + 1)
+                }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _state.update { it.copy(shortVideoError = "${error.userMessage()}，按下键看下一条") }
+                }
+        }
+    }
+
+    private fun prefetchShortVideo(index: Int) {
+        val item = _state.value.shortVideos.getOrNull(index) ?: return
+        if (item.id in shortVideoPlayCache) return
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        viewModelScope.launch {
+            runCatching { shortVideoRepository.play(serviceUrl, item) }
+                .onSuccess { shortVideoPlayCache[item.id] = it }
+        }
+    }
+
+    fun openXhsLoginDialog() {
+        xhsLoginJob?.cancel()
+        val loggedIn = _state.value.xhsLogin?.loggedIn == true
+        _state.update {
+            it.copy(xhsLoginDialogVisible = true, xhsLoginQrUrl = null, xhsLoginMessage = if (loggedIn) "" else "正在获取二维码…")
+        }
+        if (loggedIn) return
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        xhsLoginJob = viewModelScope.launch {
+            try {
+                repeat(BILIBILI_QR_MAX_ROUNDS) {
+                    val qrcode = shortVideoRepository.loginQrcode(serviceUrl)
+                    _state.update { it.copy(xhsLoginQrUrl = qrcode.url, xhsLoginMessage = "请用小红书 App 扫码，并在手机上确认登录") }
+                    while (true) {
+                        delay(BILIBILI_POLL_INTERVAL_MS)
+                        val poll = runCatching { shortVideoRepository.loginPoll(serviceUrl, qrcode.qrcodeKey) }
+                            .getOrNull() ?: continue
+                        when (poll.state) {
+                            "success" -> {
+                                _state.update { it.copy(xhsLoginQrUrl = null, xhsLoginMessage = poll.message) }
+                                delay(1200)
+                                _state.update { it.copy(xhsLoginDialogVisible = false) }
+                                refreshXhsLoginStatus(loadFeedIfLoggedIn = true)
+                                return@launch
+                            }
+                            "expired" -> break
+                            "error" -> {
+                                _state.update { it.copy(xhsLoginMessage = poll.message) }
+                                return@launch
+                            }
+                            else -> _state.update { it.copy(xhsLoginMessage = poll.message) }
+                        }
+                    }
+                }
+                _state.update { it.copy(xhsLoginQrUrl = null, xhsLoginMessage = "二维码已过期，请重新打开") }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                _state.update { it.copy(xhsLoginMessage = error.userMessage()) }
+            }
+        }
+    }
+
+    fun closeXhsLoginDialog() {
+        xhsLoginJob?.cancel()
+        _state.update { it.copy(xhsLoginDialogVisible = false, xhsLoginQrUrl = null) }
+    }
+
+    fun logoutXhs() {
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        viewModelScope.launch {
+            runCatching { shortVideoRepository.logout(serviceUrl) }
+            shortVideoPlayCache.clear()
+            _state.update {
+                it.copy(
+                    xhsLogin = XhsLoginStatus(), xhsLoginDialogVisible = false,
+                    shortVideos = emptyList(), shortVideoIndex = 0, shortVideoCursor = "", shortVideoPlay = null,
+                )
+            }
         }
     }
 
@@ -1959,6 +2146,7 @@ class TvBoxViewModel(
             TvScreen.Player -> Unit
             TvScreen.Live -> refreshLive()
             TvScreen.PlatformLive -> retryPlatformLiveChannel()
+            TvScreen.ShortVideo -> loadMoreShortVideos()
             TvScreen.Settings -> checkForAppUpdate(showError = true)
             TvScreen.AiRecommend -> submitAiRecommendation()
         }
@@ -1983,7 +2171,7 @@ class TvBoxViewModel(
                 _state.update { it.copy(screen = it.detailReturnScreen) }
                 true
             }
-            TvScreen.Search, TvScreen.History, TvScreen.Settings, TvScreen.AiRecommend -> {
+            TvScreen.Search, TvScreen.History, TvScreen.Settings, TvScreen.AiRecommend, TvScreen.ShortVideo -> {
                 _state.update { it.copy(screen = TvScreen.Home) }
                 true
             }

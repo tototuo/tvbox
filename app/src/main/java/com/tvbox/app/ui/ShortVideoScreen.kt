@@ -1,0 +1,362 @@
+package com.tvbox.app.ui
+
+import android.view.KeyEvent as AndroidKeyEvent
+import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.tvbox.app.ui.components.LoadingState
+import com.tvbox.app.ui.components.PageSurface
+import kotlinx.coroutines.delay
+
+private const val SHORT_VIDEO_SEEK_MS = 5_000L
+private const val SHORT_VIDEO_HINT_MS = 4_000L
+
+/** 短视频（小红书）：上下键切换视频，左右键快退 / 快进 5 秒，确认键暂停 / 继续，返回键回首页。 */
+@Composable
+fun ShortVideoScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
+    BackHandler { actions.goBack() }
+    if (state.xhsLoginDialogVisible) XhsLoginDialog(state, actions)
+    val login = state.xhsLogin
+    when {
+        state.xhsLoginError != null -> ShortVideoMessage("无法连接解析服务：${state.xhsLoginError}", "重试", actions::openShortVideo)
+        login == null -> PageSurface { padding -> LoadingState(text = "正在检查小红书登录…", modifier = Modifier.padding(padding)) }
+        !login.installed -> ShortVideoMessage("解析服务上没有安装 Spider_XHS，暂时不能刷小红书", null, null)
+        !login.loggedIn -> ShortVideoMessage(
+            if (login.expired) "小红书登录已失效，请重新扫码" else "刷小红书视频需要先登录（建议用小号）",
+            "扫码登录小红书",
+            actions::openXhsLoginDialog,
+        )
+        state.shortVideos.isEmpty() && state.shortVideoError != null ->
+            ShortVideoMessage(state.shortVideoError, "重试", actions::loadMoreShortVideos)
+        state.shortVideos.isEmpty() -> PageSurface { padding -> LoadingState(text = "正在加载推荐视频…", modifier = Modifier.padding(padding)) }
+        else -> ShortVideoPlayer(state, actions)
+    }
+}
+
+@Composable
+private fun ShortVideoMessage(message: String, buttonText: String?, onClick: (() -> Unit)?) {
+    val focus = remember { FocusRequester() }
+    PageSurface { padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text("短视频 · 小红书", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text(
+                text = message,
+                modifier = Modifier.padding(top = 10.dp, bottom = 20.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (buttonText != null && onClick != null) {
+                SettingsActionButton(text = buttonText, onClick = onClick, modifier = Modifier.focusRequester(focus))
+                LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
+    KeepScreenOnWhileVisible()
+    val context = LocalContext.current
+    val item = state.shortVideos.getOrNull(state.shortVideoIndex)
+    val play = state.shortVideoPlay
+    val player = remember {
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(
+                    DefaultHttpDataSource.Factory()
+                        .setAllowCrossProtocolRedirects(true)
+                        .setDefaultRequestProperties(
+                            mapOf(
+                                "Referer" to "https://www.xiaohongshu.com/",
+                                "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+                            ),
+                        ),
+                ),
+            )
+            .build()
+            .apply {
+                playWhenReady = true
+                repeatMode = Player.REPEAT_MODE_ONE // 和手机上一样，一条看完自动重播
+            }
+    }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var paused by remember { mutableStateOf(false) }
+    var seekHint by remember { mutableStateOf("") }
+    var seekHintCount by remember { mutableIntStateOf(0) }
+    var hintVisible by remember { mutableStateOf(true) }
+    val focus = remember { FocusRequester() }
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                actions.onShortVideoPlaybackError()
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+    LaunchedEffect(play?.url) {
+        if (play == null) {
+            player.stop()
+            return@LaunchedEffect
+        }
+        paused = false
+        player.setMediaItem(MediaItem.fromUri(play.url))
+        player.prepare()
+        player.play()
+    }
+    LaunchedEffect(player) {
+        while (true) {
+            positionMs = player.currentPosition
+            durationMs = player.duration.coerceAtLeast(0L)
+            delay(500)
+        }
+    }
+    LaunchedEffect(seekHintCount) {
+        if (seekHintCount == 0) return@LaunchedEffect
+        delay(1_200)
+        seekHint = ""
+    }
+    LaunchedEffect(Unit) {
+        runCatching { focus.requestFocus() }
+        delay(SHORT_VIDEO_HINT_MS)
+        hintVisible = false
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val target = (player.currentPosition + deltaMs).coerceIn(0L, (player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE))
+        player.seekTo(target)
+        seekHint = if (deltaMs > 0) "快进 ${deltaMs / 1000} 秒" else "快退 ${-deltaMs / 1000} 秒"
+        seekHintCount++
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(focus)
+            .onPreviewKeyEvent { event ->
+                val code = event.nativeKeyEvent.keyCode
+                // 左右键长按会连续触发 KeyDown，用 KeyDown 实现连续快进；其余键在 KeyUp 时处理
+                if (event.type == KeyEventType.KeyDown) {
+                    when (code) {
+                        AndroidKeyEvent.KEYCODE_DPAD_LEFT -> { seekBy(-SHORT_VIDEO_SEEK_MS); return@onPreviewKeyEvent true }
+                        AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> { seekBy(SHORT_VIDEO_SEEK_MS); return@onPreviewKeyEvent true }
+                    }
+                    return@onPreviewKeyEvent code in SHORT_VIDEO_KEYS
+                }
+                if (event.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
+                when (code) {
+                    AndroidKeyEvent.KEYCODE_DPAD_UP -> { actions.switchShortVideo(-1); true }
+                    AndroidKeyEvent.KEYCODE_DPAD_DOWN -> { actions.switchShortVideo(1); true }
+                    AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> true
+                    AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                        if (player.isPlaying) player.pause() else player.play()
+                        paused = !player.playWhenReady
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable(),
+    ) {
+        AndroidView(
+            factory = { viewContext ->
+                PlayerView(viewContext).apply {
+                    this.player = player
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT // 竖屏视频两侧留黑边
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    isFocusable = false
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (play == null && state.shortVideoError == null) {
+            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+        }
+        if (paused) {
+            Text("▶", modifier = Modifier.align(Alignment.Center), color = Color.White, style = MaterialTheme.typography.displayLarge)
+        }
+        if (seekHint.isNotBlank()) {
+            ShortVideoChip(seekHint, Modifier.align(Alignment.Center))
+        }
+        // 左下角：标题、作者、点赞；底部进度条
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(Color(0x66000000))
+                .padding(horizontal = 32.dp, vertical = 18.dp),
+        ) {
+            item?.let {
+                Text(
+                    text = it.title.ifBlank { "小红书视频" },
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = listOf("@${it.author}".takeIf { _ -> it.author.isNotBlank() }, it.likes.takeIf { l -> l.isNotBlank() }?.let { l -> "♥ $l" }, "${state.shortVideoIndex + 1}/${state.shortVideos.size}")
+                        .filterNotNull().joinToString("   "),
+                    modifier = Modifier.padding(top = 4.dp),
+                    color = Color(0xFFDDDDDD),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            state.shortVideoError?.let {
+                Text(text = it, modifier = Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+            }
+            Row(modifier = Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                val fraction = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+                Box(modifier = Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x55FFFFFF))) {
+                    Box(modifier = Modifier.fillMaxWidth(fraction).height(4.dp).background(MaterialTheme.colorScheme.primary))
+                }
+                Text(
+                    text = "${formatClock(positionMs)} / ${formatClock(durationMs)}",
+                    modifier = Modifier.padding(start = 12.dp),
+                    color = Color(0xFFDDDDDD),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        if (hintVisible) {
+            ShortVideoChip("上下键切换视频 · 左右键快退 / 快进 · 确认键暂停", Modifier.align(Alignment.TopCenter).padding(top = 24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ShortVideoChip(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xAA000000))
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        color = Color.White,
+        style = MaterialTheme.typography.titleSmall,
+    )
+}
+
+private fun formatClock(ms: Long): String {
+    val seconds = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(seconds / 60, seconds % 60)
+}
+
+private val SHORT_VIDEO_KEYS = setOf(
+    AndroidKeyEvent.KEYCODE_DPAD_UP,
+    AndroidKeyEvent.KEYCODE_DPAD_DOWN,
+    AndroidKeyEvent.KEYCODE_DPAD_LEFT,
+    AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
+    AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+    AndroidKeyEvent.KEYCODE_ENTER,
+)
+
+/** 小红书扫码登录：二维码由解析服务向小红书申请，登录 Cookie 只保存在服务端。 */
+@Composable
+private fun XhsLoginDialog(state: TvBoxUiState, actions: TvBoxViewModel) {
+    val login = state.xhsLogin
+    val qrUrl = state.xhsLoginQrUrl
+    AlertDialog(
+        onDismissRequest = actions::closeXhsLoginDialog,
+        title = { Text(if (login?.loggedIn == true) "小红书账号" else "扫码登录小红书") },
+        text = {
+            Row(horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (login?.loggedIn != true) {
+                    Box(
+                        modifier = Modifier.size(220.dp).background(Color.White, RoundedCornerShape(8.dp)).padding(10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (qrUrl == null) {
+                            CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                        } else {
+                            val bitmap = remember(qrUrl) { createQrBitmap(qrUrl, 320) }
+                            Image(bitmap = bitmap.asImageBitmap(), contentDescription = "小红书登录二维码", modifier = Modifier.fillMaxSize())
+                        }
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.width(300.dp)) {
+                    if (login?.loggedIn == true) {
+                        Text("已登录：${login.name.ifBlank { "小红书账号" }}", style = MaterialTheme.typography.titleMedium)
+                    } else {
+                        Text("打开小红书 App → 左上角菜单 → 扫一扫", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "登录信息只保存在解析服务那台电脑上，不在电视里。频繁刷可能被限流，建议用小号。",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (state.xhsLoginMessage.isNotBlank()) {
+                        Text(state.xhsLoginMessage, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        },
+        confirmButton = { SettingsActionButton(text = "关闭", onClick = actions::closeXhsLoginDialog) },
+        dismissButton = {
+            if (login?.loggedIn == true) SettingsActionButton(text = "退出登录", onClick = actions::logoutXhs)
+        },
+    )
+}

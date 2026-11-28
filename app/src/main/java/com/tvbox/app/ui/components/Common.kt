@@ -67,6 +67,7 @@ fun AppHeader(
     onAiRecommend: () -> Unit = {},
     onLive: () -> Unit = {},
     onPlatformLive: () -> Unit = {},
+    onShortVideo: () -> Unit = {},
     onSettings: () -> Unit = {},
     showShortcutActions: Boolean = false,
     firstActionModifier: Modifier = Modifier,
@@ -112,7 +113,8 @@ fun AppHeader(
                 HeaderActionButton(text = "推荐(3)", onClick = onAiRecommend, legacyStyle = true)
                 HeaderActionButton(text = "电视(4)", onClick = onLive, legacyStyle = true)
                 HeaderActionButton(text = "直播(5)", onClick = onPlatformLive, legacyStyle = true)
-                HeaderActionButton(text = "设置(6)", onClick = onSettings, legacyStyle = true)
+                HeaderActionButton(text = "短视频(6)", onClick = onShortVideo, legacyStyle = true)
+                HeaderActionButton(text = "设置(7)", onClick = onSettings, legacyStyle = true)
             } else {
                 HeaderActionButton(text = "搜索", onClick = onSearch, modifier = firstActionModifier)
                 HeaderActionButton(text = "历史", onClick = onHistory)
@@ -128,6 +130,7 @@ fun AppNavigationRail(
     onAiRecommend: () -> Unit,
     onLive: () -> Unit,
     onPlatformLive: () -> Unit,
+    onShortVideo: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -159,6 +162,7 @@ fun AppNavigationRail(
             TvNavigationItem("首页", NavigationIcon.Home, screen.isHomeDestination(), onHome)
             TvNavigationItem("电视", NavigationIcon.Live, screen == TvScreen.Live, onLive)
             TvNavigationItem("直播", NavigationIcon.PlatformLive, screen == TvScreen.PlatformLive, onPlatformLive)
+            TvNavigationItem("短视频", NavigationIcon.ShortVideo, screen == TvScreen.ShortVideo, onShortVideo)
             TvNavigationItem("推荐", NavigationIcon.Recommend, screen == TvScreen.AiRecommend, onAiRecommend)
             Spacer(modifier = Modifier.weight(1f))
             TvNavigationItem("设置", NavigationIcon.Settings, screen == TvScreen.Settings, onSettings)
@@ -218,10 +222,11 @@ private fun TvNavigationItem(
     }
 }
 
-private enum class NavigationIcon(val glyph: String) {
+private enum class NavigationIcon(val glyph: String, val iconFont: Boolean = true) {
     Home("\uE608"),
     Live("\uEB34"),
     PlatformLive("\uE6E6"),
+    ShortVideo("▶", iconFont = false), // 图标字体里没有合适的，用普通字符
     Recommend("\uEB7D"),
     Settings("\uE6F0"),
 }
@@ -241,8 +246,8 @@ private fun NavigationGlyph(
             .size(24.dp)
             .semantics { contentDescription = label },
         color = tint,
-        fontFamily = TvBoxIconFont,
-        fontSize = glyphSize,
+        fontFamily = if (icon.iconFont) TvBoxIconFont else null,
+        fontSize = if (icon.iconFont) glyphSize else 20.sp,
         lineHeight = glyphSize,
     )
 }

@@ -116,7 +116,8 @@ fun TvBoxApp(
     Box(modifier = Modifier.fillMaxSize()) {
         val showNavigationRail = state.appSettings.theme == TvTheme.Cinema &&
             state.screen != TvScreen.Player &&
-            state.screen != TvScreen.Live
+            state.screen != TvScreen.Live &&
+            state.screen != TvScreen.ShortVideo
         if (showNavigationRail) {
             Row(modifier = Modifier.fillMaxSize()) {
                 AppNavigationRail(
@@ -125,6 +126,7 @@ fun TvBoxApp(
                     onAiRecommend = actions::openAiRecommend,
                     onLive = actions::openLive,
                     onPlatformLive = actions::openPlatformLive,
+                    onShortVideo = actions::openShortVideo,
                     onSettings = actions::openSettings,
                 )
                 Box(
@@ -244,6 +246,7 @@ private fun TvBoxScreen(
         TvScreen.Player -> PlayerScreen(state = state, actions = actions)
         TvScreen.Live -> LiveScreen(state = state, actions = actions)
         TvScreen.PlatformLive -> PlatformLiveScreen(state = state, actions = actions)
+        TvScreen.ShortVideo -> ShortVideoScreen(state = state, actions = actions)
         TvScreen.Settings -> SettingsScreen(state = state, actions = actions)
         TvScreen.AiRecommend -> AiRecommendScreen(
             state = state,
@@ -425,6 +428,12 @@ private fun HomeScreen(
                         AndroidKeyEvent.KEYCODE_6,
                         AndroidKeyEvent.KEYCODE_NUMPAD_6,
                         -> {
+                            actions.openShortVideo()
+                            true
+                        }
+                        AndroidKeyEvent.KEYCODE_7,
+                        AndroidKeyEvent.KEYCODE_NUMPAD_7,
+                        -> {
                             actions.openSettings()
                             true
                         }
@@ -443,6 +452,7 @@ private fun HomeScreen(
                         onAiRecommend = actions::openAiRecommend,
                         onLive = actions::openLive,
                         onPlatformLive = actions::openPlatformLive,
+                        onShortVideo = actions::openShortVideo,
                         onSettings = actions::openSettings,
                         showShortcutActions = !cinemaTheme,
                         firstActionModifier = Modifier.focusRequester(navigationFocusRequester),
