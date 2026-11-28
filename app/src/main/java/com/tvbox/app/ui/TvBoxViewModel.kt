@@ -495,6 +495,7 @@ class TvBoxViewModel(
     /** 进入短视频的来源选择页（小红书 / 抖音）。 */
     fun openShortVideo() {
         _state.update { it.copy(screen = TvScreen.ShortVideo, shortVideoSourceSelected = false, shortVideoError = null) }
+        refreshXhsLoginStatus() // 平台选择页显示当前登录的账号
     }
 
     fun openXhsShortVideo() {

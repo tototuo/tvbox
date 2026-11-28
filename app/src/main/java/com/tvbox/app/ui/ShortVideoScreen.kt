@@ -81,11 +81,11 @@ private const val SHORT_VIDEO_HINT_MS = 4_000L
 @Composable
 fun ShortVideoScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
     BackHandler { actions.goBack() }
+    if (state.xhsLoginDialogVisible) XhsLoginDialog(state, actions)
     if (!state.shortVideoSourceSelected) {
-        ShortVideoSources(actions)
+        ShortVideoSources(state, actions)
         return
     }
-    if (state.xhsLoginDialogVisible) XhsLoginDialog(state, actions)
     val login = state.xhsLogin
     when {
         state.xhsLoginError != null -> ShortVideoMessage("无法连接解析服务：${state.xhsLoginError}", "重试", actions::openXhsShortVideo)
@@ -105,7 +105,7 @@ fun ShortVideoScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
 
 /** 来源选择：小红书可用，抖音还没实现（点了没反应）。 */
 @Composable
-private fun ShortVideoSources(actions: TvBoxViewModel) {
+private fun ShortVideoSources(state: TvBoxUiState, actions: TvBoxViewModel) {
     val focus = remember { FocusRequester() }
     PageSurface { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 28.dp, vertical = 18.dp)) {
@@ -128,6 +128,27 @@ private fun ShortVideoSources(actions: TvBoxViewModel) {
                     subtitle = "推荐流需要登录，暂未实现",
                     label = "未实现",
                     onClick = {},
+                )
+            }
+            // 账号：查看当前登录的小红书账号、退出登录（切换账号 = 退出后重新扫码）
+            val login = state.xhsLogin
+            Row(
+                modifier = Modifier.padding(top = 28.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = when {
+                        login == null -> "小红书账号：检查中…"
+                        login.loggedIn -> "小红书账号：${login.name.ifBlank { "已登录" }}"
+                        login.expired -> "小红书账号：登录已失效"
+                        else -> "小红书账号：未登录"
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SettingsActionButton(
+                    text = if (login?.loggedIn == true) "账号 / 退出登录" else "扫码登录",
+                    onClick = actions::openXhsLoginDialog,
                 )
             }
         }
