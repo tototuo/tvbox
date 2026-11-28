@@ -45,6 +45,7 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             aiQuickPrompts = readAiQuickPrompts(),
             checkUpdatesOnStartup = prefs.getBoolean(KEY_CHECK_UPDATES_ON_STARTUP, true),
             playbackAgentAutoSwitchEnabled = prefs.getBoolean(KEY_PLAYBACK_AGENT_AUTO_SWITCH, true),
+            liveStartFromRememberedLine = prefs.getBoolean(KEY_LIVE_START_FROM_REMEMBERED_LINE, true),
             videoScaleMode = VideoScaleMode.fromStorageKey(prefs.getString(KEY_VIDEO_SCALE_MODE, null)),
             deviceMode = DeviceMode.fromStorageKey(prefs.getString(KEY_DEVICE_MODE, null)),
             defaultIntroSkipSeconds = prefs.getInt(KEY_INTRO_SKIP_DEFAULT, 0).coerceIn(0, MAX_INTRO_SKIP_SECONDS),
@@ -67,6 +68,7 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             .putString(KEY_AI_QUICK_PROMPTS, json.encodeToString(settings.aiQuickPrompts))
             .putBoolean(KEY_CHECK_UPDATES_ON_STARTUP, settings.checkUpdatesOnStartup)
             .putBoolean(KEY_PLAYBACK_AGENT_AUTO_SWITCH, settings.playbackAgentAutoSwitchEnabled)
+            .putBoolean(KEY_LIVE_START_FROM_REMEMBERED_LINE, settings.liveStartFromRememberedLine)
             .putString(KEY_VIDEO_SCALE_MODE, settings.videoScaleMode.storageKey)
             .putString(KEY_DEVICE_MODE, settings.deviceMode.storageKey)
             .putInt(KEY_INTRO_SKIP_DEFAULT, settings.defaultIntroSkipSeconds.coerceIn(0, MAX_INTRO_SKIP_SECONDS))
@@ -99,6 +101,7 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
         const val KEY_AI_QUICK_PROMPTS = "ai_quick_prompts"
         const val KEY_CHECK_UPDATES_ON_STARTUP = "check_updates_on_startup"
         const val KEY_PLAYBACK_AGENT_AUTO_SWITCH = "playback_agent_auto_switch"
+        const val KEY_LIVE_START_FROM_REMEMBERED_LINE = "live_start_from_remembered_line"
         const val KEY_VIDEO_SCALE_MODE = "video_scale_mode"
         const val KEY_DEVICE_MODE = "device_mode"
         const val KEY_INTRO_SKIP_DEFAULT = "intro_skip_default_seconds"

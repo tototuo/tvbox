@@ -830,6 +830,36 @@ private fun SettingsScreen(
                     )
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
+                    val fromRemembered = state.appSettings.liveStartFromRememberedLine
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = "电视直播起始线路", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = if (fromRemembered) {
+                                    "切到频道时从上次播放成功的线路开始"
+                                } else {
+                                    "切到频道时总是从线路 1（速度最快的）开始"
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        SettingsActionButton(
+                            text = if (fromRemembered) "✓ 上次的线路" else "上次的线路",
+                            onClick = { actions.updateLiveStartFromRememberedLine(true) },
+                            selected = fromRemembered,
+                        )
+                        SettingsActionButton(
+                            text = if (!fromRemembered) "✓ 线路 1" else "线路 1",
+                            onClick = { actions.updateLiveStartFromRememberedLine(false) },
+                            selected = !fromRemembered,
+                        )
+                    }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

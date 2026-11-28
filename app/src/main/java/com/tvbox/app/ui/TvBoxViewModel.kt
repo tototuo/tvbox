@@ -663,6 +663,12 @@ class TvBoxViewModel(
         _state.update { it.copy(appSettings = settings) }
     }
 
+    fun updateLiveStartFromRememberedLine(enabled: Boolean) {
+        val settings = _state.value.appSettings.copy(liveStartFromRememberedLine = enabled)
+        saveSettings(settings)
+        _state.update { it.copy(appSettings = settings) }
+    }
+
     fun updatePlaybackAgentAutoSwitch(enabled: Boolean) {
         val settings = _state.value.appSettings.copy(playbackAgentAutoSwitchEnabled = enabled)
         saveSettings(settings)
@@ -1473,12 +1479,16 @@ class TvBoxViewModel(
         }
     }
 
-    /** 切到某个频道时从它上次播放成功的线路开始。 */
+    /** 切到某个频道时从它上次播放成功的线路开始（设置里可改成总是从线路 1 开始）。 */
     private fun TvBoxUiState.withLiveChannel(index: Int): TvBoxUiState {
         val channelIndex = index.coerceIn(0, (liveChannels.lastIndex).coerceAtLeast(0))
-        val lineIndex = liveChannels.getOrNull(channelIndex)
-            ?.let { preferredLiveLineIndex(it, liveLineMemoryRepository.rememberedLineUrl(it.lineMemoryKey())) }
-            ?: 0
+        val lineIndex = if (!appSettings.liveStartFromRememberedLine) {
+            0
+        } else {
+            liveChannels.getOrNull(channelIndex)
+                ?.let { preferredLiveLineIndex(it, liveLineMemoryRepository.rememberedLineUrl(it.lineMemoryKey())) }
+                ?: 0
+        }
         return copy(
             liveChannelIndex = channelIndex,
             liveLineIndex = lineIndex,
