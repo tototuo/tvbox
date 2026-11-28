@@ -66,7 +66,7 @@ private const val SHORT_VIDEO_SEEK_MS = 5_000L
 private const val SHORT_VIDEO_HINT_MS = 4_000L
 
 /**
- * 短视频（小红书）：上下键切换视频，左右键快退 / 快进 5 秒，确认键暂停 / 继续，
+ * 短视频（小红书）：上下键切换视频，左右键快退 / 快进 5 秒，确认键显示视频信息，播放键暂停 / 继续，
  * 快进 / 快退键调倍速，红键或长按确认点赞，黄键收藏；播完自动下一条；返回键回平台选择。
  */
 @Composable
@@ -230,6 +230,19 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     var hintVisible by remember { mutableStateOf(true) }
     var speedIndex by remember { mutableIntStateOf(0) } // 倍速，换视频后保持
     var okLongPressHandled by remember { mutableStateOf(false) }
+    // 底部视频信息：平时自动隐藏，按确认 / 换视频 / 点赞收藏 / 调倍速时显示几秒，暂停时一直显示
+    var infoVisible by remember { mutableStateOf(true) }
+    var infoShowCount by remember { mutableIntStateOf(0) }
+    fun showInfo() {
+        infoVisible = true
+        infoShowCount++
+    }
+    LaunchedEffect(infoShowCount) {
+        delay(SHORT_VIDEO_HINT_MS)
+        infoVisible = false
+    }
+    LaunchedEffect(state.shortVideoIndex) { showInfo() }
+    LaunchedEffect(play?.liked, play?.collected) { showInfo() }
     val focus = remember { FocusRequester() }
 
     DisposableEffect(player) {
@@ -281,6 +294,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         player.setPlaybackSpeed(SHORT_VIDEO_SPEEDS[speedIndex])
         seekHint = "倍速 ${formatSpeed(SHORT_VIDEO_SPEEDS[speedIndex])}"
         seekHintCount++
+        showInfo()
     }
 
     fun seekBy(deltaMs: Long) {
@@ -326,9 +340,16 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                     AndroidKeyEvent.KEYCODE_DPAD_UP -> { actions.switchShortVideo(-1); true }
                     AndroidKeyEvent.KEYCODE_DPAD_DOWN -> { actions.switchShortVideo(1); true }
                     AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> true
-                    AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        if (player.isPlaying) player.pause() else player.play()
+                    // 确认键：显示视频信息；遥控器的播放键才是暂停 / 继续
+                    AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER -> { showInfo(); true }
+                    AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, AndroidKeyEvent.KEYCODE_MEDIA_PLAY, AndroidKeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                        when (code) {
+                            AndroidKeyEvent.KEYCODE_MEDIA_PLAY -> player.play()
+                            AndroidKeyEvent.KEYCODE_MEDIA_PAUSE -> player.pause()
+                            else -> if (player.playWhenReady) player.pause() else player.play()
+                        }
                         paused = !player.playWhenReady
+                        showInfo()
                         true
                     }
                     else -> false
@@ -358,8 +379,8 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         if (seekHint.isNotBlank()) {
             ShortVideoChip(seekHint, Modifier.align(Alignment.Center))
         }
-        // 左下角：标题、作者、点赞；底部进度条
-        Column(
+        // 底部：标题、作者、点赞、收藏；进度条
+        if (infoVisible || paused || state.shortVideoError != null) Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
@@ -417,7 +438,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         }
         if (hintVisible) {
             ShortVideoChip(
-                "上下键切换 · 左右键快退 / 快进 · 确认键暂停 · 快进键倍速 · 红键（或长按确认）点赞 · 黄键收藏",
+                "上下键切换 · 左右键快退 / 快进 · 确认键看信息 · 播放键暂停 · 快进键倍速 · 红键（或长按确认）点赞 · 黄键收藏",
                 Modifier.align(Alignment.TopCenter).padding(top = 24.dp),
             )
         }
@@ -454,6 +475,9 @@ private val SHORT_VIDEO_KEYS = setOf(
     AndroidKeyEvent.KEYCODE_DPAD_CENTER,
     AndroidKeyEvent.KEYCODE_ENTER,
     AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+    AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+    AndroidKeyEvent.KEYCODE_MEDIA_PLAY,
+    AndroidKeyEvent.KEYCODE_MEDIA_PAUSE,
     AndroidKeyEvent.KEYCODE_MEDIA_REWIND,
     AndroidKeyEvent.KEYCODE_PROG_RED,
     AndroidKeyEvent.KEYCODE_PROG_YELLOW,
