@@ -1,0 +1,228 @@
+"""小红书短视频：扫码登录 + 首页推荐流里的视频笔记 + 视频播放地址。
+
+签名和登录协议依赖第三方项目 Spider_XHS（https://github.com/cv-cat/Spider_XHS，无开源许可证，
+**不随本仓库分发**）。需要自行把它放到服务器上（默认 ~/Software/spider_xhs，可用环境变量
+TVBOX_SPIDER_XHS_PATH 指定），并安装其 Python / npm 依赖；没有它时本模块的接口返回“未安装”。
+
+登录 Cookie 只保存在服务端本机文件（权限 600），不返回给电视。
+所有请求串行执行（Spider_XHS 的会话不是线程安全的），频率和真人刷视频差不多。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from platform_common import PlatformResolverError
+
+DEFAULT_SPIDER_PATH = Path.home() / "Software" / "spider_xhs"
+HOMEFEED_CATEGORY = "homefeed_recommend"
+QR_SESSION_TTL_SECONDS = 300
+PLAY_HEADERS = {
+    "Referer": "https://www.xiaohongshu.com/",
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+    ),
+}
+
+
+class XhsShortVideo:
+    def __init__(self, cookie_path: Path, spider_path: Path | None = None):
+        self.cookie_path = cookie_path
+        self.spider_path = Path(os.environ.get("TVBOX_SPIDER_XHS_PATH") or spider_path or DEFAULT_SPIDER_PATH).expanduser()
+        self._lock = threading.RLock()
+        self._apis = None  # 登录后的 XHS_Apis，懒加载
+        self._user_name = ""
+        self._logins: dict[str, tuple[object, dict, dict, float]] = {}  # qr_id -> (login api, cookies, qr, 创建时间)
+
+    # ---------- Spider_XHS 加载 ----------
+
+    @property
+    def installed(self) -> bool:
+        return (self.spider_path / "apis" / "xhs_pc_apis.py").exists()
+
+    def _modules(self):
+        if not self.installed:
+            raise PlatformResolverError(f"服务端没有安装 Spider_XHS（{self.spider_path}），小红书不可用")
+        if str(self.spider_path) not in sys.path:
+            sys.path.insert(0, str(self.spider_path))
+        from apis.xhs_pc_apis import XHS_Apis  # noqa: PLC0415 - 第三方代码按需加载
+        from apis.xhs_pc_login_apis import XHSLoginApi  # noqa: PLC0415
+        from xhs_utils.xhs_pc.auth import XHSPcAuth  # noqa: PLC0415
+        return XHS_Apis, XHSLoginApi, XHSPcAuth
+
+    def saved_cookie(self) -> str:
+        try:
+            return self.cookie_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    def _ensure_apis(self):
+        """用保存的 Cookie 恢复登录；失效（user/me 失败）时抛错。"""
+        if self._apis is not None:
+            return self._apis
+        cookie = self.saved_cookie()
+        if not cookie:
+            raise PlatformResolverError("小红书未登录，请先扫码登录")
+        xhs_apis, _, xhs_auth = self._modules()
+        try:
+            auth = xhs_auth.from_cookie(cookie)  # 内部会调 user/me
+        except Exception as error:  # noqa: BLE001
+            raise PlatformResolverError(f"小红书登录已失效，请重新扫码（{str(error)[:60]}）") from error
+        apis = xhs_apis(auth)
+        ok, _, res = apis.get_user_me()
+        if ok:
+            self._user_name = str(((res or {}).get("data") or {}).get("nickname") or "")
+        self._apis = apis
+        return apis
+
+    # ---------- 登录 ----------
+
+    def status(self) -> dict[str, object]:
+        with self._lock:
+            if not self.installed:
+                return {"loggedIn": False, "name": "", "installed": False}
+            if not self.saved_cookie():
+                return {"loggedIn": False, "name": "", "installed": True}
+            try:
+                self._ensure_apis()
+            except PlatformResolverError as error:
+                return {"loggedIn": False, "name": "", "installed": True, "expired": True, "message": str(error)}
+            return {"loggedIn": True, "name": self._user_name, "installed": True}
+
+    def generate(self) -> dict[str, str]:
+        with self._lock:
+            _, xhs_login, _ = self._modules()
+            login = xhs_login()
+            cookies = login.generate_init_cookies()
+            ok, msg, qr = login.generate_qrcode(cookies)
+            if not ok:
+                raise PlatformResolverError(f"小红书获取二维码失败：{msg}")
+            cookies = qr["cookies"]
+            # 和浏览器一样：先匿名轮询一次，再上报设备指纹，之后才能扫码
+            ok, msg, cookies = login.check_qrcode_status(qr["qr_id"], qr["code"], cookies)
+            if ok or msg != "请扫描二维码":
+                raise PlatformResolverError(f"小红书二维码状态异常：{msg}")
+            login.ensure_webprofile(cookies)
+            now = time.time()
+            self._logins = {k: v for k, v in self._logins.items() if now - v[3] < QR_SESSION_TTL_SECONDS}
+            self._logins[str(qr["qr_id"])] = (login, cookies, qr, now)
+            return {"url": qr["qr_url"], "qrcodeKey": str(qr["qr_id"])}
+
+    def poll(self, qrcode_key: str) -> dict[str, object]:
+        with self._lock:
+            session = self._logins.get(qrcode_key)
+            if session is None:
+                return {"state": "expired", "message": "二维码已过期，请重新获取"}
+            login, cookies, qr, created = session
+            ok, msg, cookies = login.check_qrcode_status(qr["qr_id"], qr["code"], cookies)
+            self._logins[qrcode_key] = (login, cookies, qr, created)
+            if not ok:
+                if msg == "二维码已过期":
+                    self._logins.pop(qrcode_key, None)
+                    return {"state": "expired", "message": "二维码已过期，请重新获取"}
+                if msg == "请扫描二维码":
+                    return {"state": "waiting", "message": "请用小红书 App 扫码"}
+                return {"state": "scanned", "message": msg or "已扫码，请在手机上确认"}
+            ok, user, cookies = login.get_user_info(cookies)
+            if not ok or user.get("guest") is not False:
+                return {"state": "error", "message": "登录确认失败（仍是访客身份），请重试"}
+            self._save(login.cookies_to_str(cookies))
+            self._logins.pop(qrcode_key, None)
+            self._user_name = str(user.get("nickname") or "")
+            return {"state": "success", "message": f"已登录：{self._user_name or '小红书账号'}"}
+
+    def logout(self) -> None:
+        with self._lock:
+            try:
+                self.cookie_path.unlink()
+            except FileNotFoundError:
+                pass
+            self._apis = None
+            self._user_name = ""
+
+    def _save(self, cookie: str) -> None:
+        temp = self.cookie_path.with_suffix(".tmp")
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(cookie + "\n")
+        os.replace(temp, self.cookie_path)
+        self._apis = None  # 下次用新 Cookie 重建
+
+    # ---------- 推荐流 / 播放 ----------
+
+    def feed(self, cursor: str = "") -> dict[str, object]:
+        """首页推荐里的视频笔记。cursor 是上一页返回的不透明字符串，空表示第一页。"""
+        with self._lock:
+            apis = self._ensure_apis()
+            state = json.loads(cursor) if cursor else {"score": "", "index": 0, "refresh": 1}
+            items: list[dict] = []
+            for _ in range(3):  # 一页里视频太少就多拉几页
+                ok, msg, res = apis.get_homefeed_recommend(
+                    HOMEFEED_CATEGORY, state["score"], state["refresh"], state["index"],
+                )
+                if not ok:
+                    self._apis = None if "登录" in str(msg) else self._apis
+                    raise PlatformResolverError(f"小红书推荐流获取失败：{msg}")
+                data = (res or {}).get("data") or {}
+                raw = data.get("items") or []
+                items.extend(video for video in (parse_feed_item(item) for item in raw) if video)
+                state = {"score": data.get("cursor_score", ""), "index": state["index"] + len(raw), "refresh": 3}
+                if len(items) >= 6 or not raw:
+                    break
+            return {"items": items, "cursor": json.dumps(state)}
+
+    def video(self, note_id: str, xsec_token: str) -> dict[str, object]:
+        with self._lock:
+            apis = self._ensure_apis()
+            url = f"https://www.xiaohongshu.com/explore/{note_id}?xsec_token={xsec_token}&xsec_source=pc_feed"
+            ok, msg, res = apis.get_note_info(url)
+            if not ok:
+                raise PlatformResolverError(f"小红书视频获取失败：{msg}")
+            items = ((res or {}).get("data") or {}).get("items") or []
+            note = (items[0].get("note_card") if items else None) or {}
+            play = pick_video_stream(note.get("video") or {})
+            if not play:
+                raise PlatformResolverError("这条笔记没有可播放的视频")
+            return {**play, "headers": PLAY_HEADERS}
+
+
+def parse_feed_item(item: dict) -> dict | None:
+    """首页推荐的一项 → 视频笔记摘要；图文笔记返回 None。"""
+    card = item.get("note_card") if isinstance(item, dict) else None
+    if not isinstance(card, dict) or card.get("type") != "video":
+        return None
+    user = card.get("user") or {}
+    cover = card.get("cover") or {}
+    return {
+        "id": str(item.get("id") or card.get("note_id") or ""),
+        "xsecToken": str(item.get("xsec_token") or ""),
+        "title": str(card.get("display_title") or ""),
+        "author": str(user.get("nickname") or user.get("nick_name") or ""),
+        "cover": str(cover.get("url_default") or cover.get("url") or ""),
+        "likes": str((card.get("interact_info") or {}).get("liked_count") or ""),
+    }
+
+
+def pick_video_stream(video: dict) -> dict | None:
+    """优先 H.264（电视兼容性最好），其次 H.265；返回 url / 备用地址 / 宽高 / 时长。"""
+    streams = ((video.get("media") or {}).get("stream") or {})
+    duration = (video.get("capa") or {}).get("duration") or 0
+    for codec in ("h264", "EF4", "h265", "EF5", *[key for key in streams if key not in ("h264", "EF4", "h265", "EF5")]):
+        for stream in sorted(streams.get(codec) or [], key=lambda s: -(s.get("height") or 0) * (s.get("width") or 0)):
+            url = stream.get("master_url") or stream.get("url")
+            backups = [u for u in (stream.get("backup_urls") or []) if u]
+            if url or backups:
+                return {
+                    "url": url or backups[0],
+                    "backupUrls": backups,
+                    "codec": codec,
+                    "width": stream.get("width") or 0,
+                    "height": stream.get("height") or 0,
+                    "duration": duration,
+                }
+    return None

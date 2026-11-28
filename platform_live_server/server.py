@@ -23,6 +23,7 @@ import shutil
 
 import tvbox_live_sync
 from bilibili_login import BilibiliLogin
+from xhs_short_video import XhsShortVideo
 from bilibili_resolver import BilibiliResolver
 from douyin_resolver import DouyinResolver
 from douyu_resolver import DouyuResolver, DouyuResolverError, parse_room_id
@@ -42,6 +43,7 @@ from platform_common import (
 CATALOG_PATH = Path(__file__).with_name("catalog.json")
 # 电视上扫码登录 B站后的 Cookie（权限 600，已加入 .gitignore）
 BILIBILI_COOKIE_PATH = Path(__file__).with_name("bilibili_cookie.txt")
+XHS_COOKIE_PATH = Path(__file__).with_name("xhs_cookie.txt")  # 小红书扫码登录后的 Cookie（600，.gitignore）
 # 电视直播源同步的开关和参数（不存在就不开启）；示例见 live_sync.example.json
 LIVE_SYNC_CONFIG_PATH = Path(__file__).with_name("live_sync.json")
 LIVE_SYNC_FILES = ("live.txt", "live.status.json")
@@ -125,7 +127,7 @@ class LiveSyncRunner:
             except OSError as error:
                 tvbox_live_sync.log(f"复制到 {directory} 失败：{error}")
 SERVICE_NAME = "tvbox-platform-live"
-SERVICE_VERSION = 6
+SERVICE_VERSION = 7
 
 
 @dataclass(frozen=True)
@@ -268,6 +270,7 @@ class LiveService:
         }
 
         self.live_sync = LiveSyncRunner.from_config(LIVE_SYNC_CONFIG_PATH)
+        self.xhs = XhsShortVideo(XHS_COOKIE_PATH)
         self.bilibili_login = BilibiliLogin(
             cookie_path=BILIBILI_COOKIE_PATH,
             on_cookie_changed=self._set_bilibili_cookie,
@@ -458,6 +461,9 @@ def create_handler(service: LiveService):
                 if request.path.startswith("/tvbox/"):
                     self._write_live_sync_file(request.path.removeprefix("/tvbox/"))
                     return
+                if request.path.startswith("/v1/xhs/"):
+                    self._write_json(HTTPStatus.OK, self._xhs(request.path.removeprefix("/v1/xhs/"), query))
+                    return
                 if request.path == "/v1/bilibili/login/status":
                     self._write_json(HTTPStatus.OK, service.bilibili_login.status())
                     return
@@ -495,6 +501,23 @@ def create_handler(service: LiveService):
             except Exception:  # noqa: BLE001 - 服务端详细错误仅写入本机日志
                 traceback.print_exc()
                 self._write_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "解析服务内部错误，请查看电脑终端日志"})
+
+        def _xhs(self, action: str, query: dict[str, list[str]]) -> dict[str, object]:
+            xhs = service.xhs
+            if action == "login/status":
+                return xhs.status()
+            if action == "login/qrcode":
+                return xhs.generate()
+            if action == "login/poll":
+                return xhs.poll(self._single_query(query, "key"))
+            if action == "login/logout":
+                xhs.logout()
+                return {"loggedIn": False}
+            if action == "feed":
+                return xhs.feed(query.get("cursor", [""])[0])
+            if action == "video":
+                return xhs.video(self._single_query(query, "id"), query.get("token", [""])[0])
+            raise PlatformResolverError("接口不存在")
 
         def _write_live_sync_file(self, name: str) -> None:
             path = service.live_sync.file_path(name) if service.live_sync else None
