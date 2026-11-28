@@ -615,6 +615,7 @@ private fun HistoryScreen(
     PageSurface { padding ->
         var confirmClearHistory by remember { mutableStateOf(false) }
         var pendingDelete by remember { mutableStateOf<WatchHistoryItem?>(null) }
+        var deleteByLongPress by remember { mutableStateOf(false) }
         var focusAfterDelete by remember { mutableStateOf<String?>(null) }
         val historyGrid = rememberLazyGridState()
         val historyFocus = rememberReturnFocus()
@@ -634,6 +635,7 @@ private fun HistoryScreen(
                     actions.deleteHistoryItem(target)
                 },
                 onDismiss = { pendingDelete = null },
+                swallowHeldOk = deleteByLongPress,
             )
         }
         LaunchedEffect(state.historyItems.size) {
@@ -714,7 +716,10 @@ private fun HistoryScreen(
                             actions.resumeHistory(item, TvScreen.History)
                         },
                             modifier = historyFocus.modifier("${item.apiLineId}:${item.movieId}", state.historyItems.indexOf(item)),
-                            onLongClick = { pendingDelete = item })
+                            onLongClick = { byLongPress ->
+                                deleteByLongPress = byLongPress
+                                pendingDelete = item
+                            })
                     }
                 }
             }
@@ -1368,20 +1373,34 @@ private fun TvConfirmDialog(
     confirmText: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    swallowHeldOk: Boolean = false, // 长按确认键弹出时为 true：先吞掉这次还没松开的确认键，松开后才响应
 ) {
     val cancelFocus = remember { FocusRequester() }
+    var armed by remember { mutableStateOf(!swallowHeldOk) }
+    val holdGuard = Modifier.onPreviewKeyEvent { event ->
+        val code = event.nativeKeyEvent.keyCode
+        val isOk = code == AndroidKeyEvent.KEYCODE_DPAD_CENTER || code == AndroidKeyEvent.KEYCODE_ENTER
+        if (armed || !isOk) return@onPreviewKeyEvent false
+        // 新的一次按下（不是按住的重复）说明之前那次早就松开了（松开时焦点还没到弹框里），直接恢复
+        if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+            armed = true
+            return@onPreviewKeyEvent false
+        }
+        if (event.type == KeyEventType.KeyUp) armed = true
+        true
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(message) },
         confirmButton = {
-            SettingsActionButton(text = confirmText, onClick = onConfirm)
+            SettingsActionButton(text = confirmText, onClick = onConfirm, modifier = holdGuard)
         },
         dismissButton = {
             SettingsActionButton(
                 text = "取消",
                 onClick = onDismiss,
-                modifier = Modifier.focusRequester(cancelFocus),
+                modifier = Modifier.focusRequester(cancelFocus).then(holdGuard),
             )
         },
     )

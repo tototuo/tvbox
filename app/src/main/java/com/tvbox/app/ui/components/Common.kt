@@ -577,7 +577,7 @@ fun HistoryItemCard(
     item: WatchHistoryItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onLongClick: (() -> Unit)? = null, // 长按确认键或菜单键（历史页：删除这一条）
+    onLongClick: ((byLongPress: Boolean) -> Unit)? = null, // 长按确认键（true）或菜单键（false）（历史页：删除这一条）
 ) {
     val shape = RoundedCornerShape(8.dp)
     var focused by remember { mutableStateOf(false) }
@@ -594,17 +594,19 @@ fun HistoryItemCard(
                 val isOk = native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER || native.keyCode == AndroidKeyEvent.KEYCODE_ENTER
                 when {
                     native.keyCode == AndroidKeyEvent.KEYCODE_MENU -> {
-                        if (event.type == KeyEventType.KeyUp) onLongClick()
+                        if (event.type == KeyEventType.KeyUp) onLongClick(false)
                         true
                     }
-                    // 按住时只记下“这是长按”，松开后再触发：否则弹出的确认框会收到这次松开，误点“取消”
+                    // 按住到一定时间立刻触发；之后的重复按键和松开由弹出的确认框自己吞掉（见 TvConfirmDialog）
                     isOk && event.type == KeyEventType.KeyDown && native.repeatCount > 0 -> {
-                        longPressHandled = true
+                        if (!longPressHandled) {
+                            longPressHandled = true
+                            onLongClick(true)
+                        }
                         true
                     }
                     isOk && event.type == KeyEventType.KeyUp && longPressHandled -> {
                         longPressHandled = false
-                        onLongClick()
                         true // 长按松开不再当作点击（继续播放）
                     }
                     else -> false
