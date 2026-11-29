@@ -367,24 +367,41 @@ def first_uri(playlist: str) -> str | None:
 
 
 SOURCE_MAX_BYTES = 8 * 1024 * 1024  # 远程源 2026-11 已经 500KB，原来 512KB 的上限会把后半截频道截掉
-SOURCE_TIMEOUT = 30.0  # 作者的源拉一次 2~7 秒，按检测线路的 8 秒超时经常失败
+SOURCE_TIMEOUT = 60.0  # 作者的源（500KB）拉一次 2~20 秒，波动很大，30 秒偶尔不够
+SOURCE_ATTEMPTS = 3
+SOURCE_RETRY_DELAY = 10.0
+
+
+def fetch_source_text(checker: "Checker", source: str) -> str:
+    try:
+        data, _ = checker.fetch(source, SOURCE_MAX_BYTES)
+    except Exception:  # noqa: BLE001
+        # Python 偶尔卡住（读超时 / 握手超时），换 curl 再试一次
+        data = subprocess.run(
+            ["curl", "-sfL", "-m", str(int(SOURCE_TIMEOUT)), "--max-filesize", str(SOURCE_MAX_BYTES), "-A", USER_AGENT, source],
+            capture_output=True, check=True, timeout=SOURCE_TIMEOUT + 5,
+        ).stdout
+    if len(data) >= SOURCE_MAX_BYTES:
+        raise ValueError(f"直播源超过 {SOURCE_MAX_BYTES // 1024 // 1024}MB，可能被截断")
+    return data.decode("utf-8-sig", "replace")
 
 
 def download_source(sources: list[str], timeout: float) -> tuple[str, str]:
     checker = Checker(max(timeout, SOURCE_TIMEOUT))
     last_error: Exception | None = None
-    for source in sources:
-        try:
-            data, _ = checker.fetch(source, SOURCE_MAX_BYTES)
-            if len(data) >= SOURCE_MAX_BYTES:
-                raise ValueError(f"直播源超过 {SOURCE_MAX_BYTES // 1024 // 1024}MB，可能被截断")
-            text = data.decode("utf-8-sig", "replace")
-            if parse_entries(text):
-                return source, text
-            last_error = ValueError("没有可用线路")
-        except Exception as error:  # noqa: BLE001
-            last_error = error
-    raise RuntimeError(f"所有直播源都拉取失败：{last_error}")
+    for attempt in range(SOURCE_ATTEMPTS):
+        if attempt:
+            log(f"直播源拉取失败（{last_error}），{SOURCE_RETRY_DELAY:.0f} 秒后第 {attempt + 1} 次重试")
+            time.sleep(SOURCE_RETRY_DELAY)
+        for source in sources:
+            try:
+                text = fetch_source_text(checker, source)
+                if parse_entries(text):
+                    return source, text
+                last_error = ValueError("没有可用线路")
+            except Exception as error:  # noqa: BLE001
+                last_error = error
+    raise RuntimeError(f"所有直播源都拉取失败（试了 {SOURCE_ATTEMPTS} 次）：{last_error}")
 
 
 def iter_name_urls(text: str):

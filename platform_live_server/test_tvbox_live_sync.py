@@ -162,3 +162,26 @@ class SkipUnchangedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DownloadSourceRetryTest(unittest.TestCase):
+    def test_retries_after_timeouts_then_succeeds(self):
+        calls = []
+
+        def fake_fetch(checker, source):
+            calls.append(source)
+            if len(calls) < 3:
+                raise TimeoutError("timed out")
+            return SAMPLE
+
+        with mock.patch.object(tvbox_live_sync, "fetch_source_text", side_effect=fake_fetch), \
+                mock.patch.object(tvbox_live_sync, "log"), mock.patch.object(tvbox_live_sync.time, "sleep"):
+            source, text = tvbox_live_sync.download_source(["http://src"], 8)
+        self.assertEqual((source, text), ("http://src", SAMPLE))
+        self.assertEqual(len(calls), 3)
+
+    def test_gives_up_after_all_attempts(self):
+        with mock.patch.object(tvbox_live_sync, "fetch_source_text", side_effect=TimeoutError("timed out")), \
+                mock.patch.object(tvbox_live_sync, "log"), mock.patch.object(tvbox_live_sync.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "试了 3 次"):
+                tvbox_live_sync.download_source(["http://src"], 8)
