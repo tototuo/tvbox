@@ -41,6 +41,7 @@ from xhs_live_resolver import XhsLiveResolver
 from xhs_short_video import XhsShortVideo
 from bilibili_resolver import BilibiliResolver
 from douyin_resolver import DouyinResolver
+from douyin_short_video import DouyinShortVideo
 from douyu_resolver import DouyuResolver, DouyuResolverError, parse_room_id
 from huya_resolver import HuyaResolver
 from kuaishou_resolver import KuaishouResolver
@@ -310,9 +311,14 @@ class LiveService:
         self.live_sync = LiveSyncRunner.from_config(LIVE_SYNC_CONFIG_PATH)
         self.xhs = XhsShortVideo(XHS_COOKIE_PATH)
         self.bili_video = BilibiliShortVideo(BILIBILI_COOKIE_PATH, timeout_seconds=request_timeout_seconds)
+        self.douyin_video = DouyinShortVideo(
+            timeout_seconds=request_timeout_seconds,
+            cookie=os.environ.get("TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE", ""),
+        )
         self.short_video_providers: dict[str, ShortVideoProvider] = {
             "xhs": self.xhs,
             "bili": self.bili_video,
+            "douyin": self.douyin_video,
         }
         self.bilibili_login = BilibiliLogin(
             cookie_path=BILIBILI_COOKIE_PATH,

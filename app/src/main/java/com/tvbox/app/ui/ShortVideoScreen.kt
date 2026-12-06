@@ -76,7 +76,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.fillMaxHeight
 
-private const val SHORT_VIDEO_SEEK_MS = 5_000L
+private const val SHORT_VIDEO_SEEK_MS = 10_000L
 private const val SHORT_VIDEO_HINT_MS = 4_000L
 
 /**

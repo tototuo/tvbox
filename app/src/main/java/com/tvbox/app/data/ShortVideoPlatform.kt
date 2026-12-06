@@ -108,13 +108,16 @@ sealed class ShortVideoPlatform(
     data object Douyin : ShortVideoPlatform(
         id = "douyin",
         displayName = "抖音",
-        cardSubtitle = "推荐流需要登录，暂未实现",
+        cardSubtitle = "免登录首页推荐流，支持倍速与评论区",
         referer = "https://www.douyin.com/",
         defaultVideoTitle = "抖音视频",
         loadingFeedText = "正在加载抖音推荐视频…",
-        enabled = false,
-        badgeLabel = "未实现",
-    )
+        enabled = true,
+        badgeLabel = "",
+    ) {
+        override val playerHintText: String =
+            "上下键切换 · 左右键快退 / 快进 10 秒 · 确认键看信息 · 播放键暂停 · 快进键倍速 · 蓝键评论"
+    }
 
     companion object {
         val all: List<ShortVideoPlatform> = listOf(Bilibili, Xiaohongshu, Douyin)
