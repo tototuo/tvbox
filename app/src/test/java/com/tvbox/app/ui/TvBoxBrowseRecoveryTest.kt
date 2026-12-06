@@ -863,6 +863,7 @@ class TvBoxBrowseRecoveryTest {
                     override suspend fun getFavorites() = emptyList<PlatformLiveRoom>()
                     override suspend fun toggleFavorite(room: PlatformLiveRoom) = listOf(room)
                 },
+                defaultAiApiKey = "",
                 platformLiveServiceUrl = "https://test.invalid/",
                 localTvFileReader = localTvFileReader,
                 phoneSearchHostProvider = { "127.0.0.1" },

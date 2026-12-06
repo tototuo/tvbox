@@ -284,7 +284,12 @@ internal fun SettingsScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
                             SettingsRow("模型", config?.modelId.orEmpty().ifBlank { provider.defaultModel },
                                 onClick = actions::openAiConfigDialog)
                             SettingsDivider()
-                            SettingsRow("API Key", if (config?.apiKey.isNullOrBlank()) "未配置" else "已配置",
+                            val keyStatus = when {
+                                !config?.apiKey.isNullOrBlank() -> "已配置"
+                                provider.id == AiProviders.default.id && BuildConfig.AI_API_KEY.isNotBlank() -> "已配置（内置默认）"
+                                else -> "未配置"
+                            }
+                            SettingsRow("API Key", keyStatus,
                                 onClick = actions::openAiConfigDialog)
                         }
                         SettingsDivider()

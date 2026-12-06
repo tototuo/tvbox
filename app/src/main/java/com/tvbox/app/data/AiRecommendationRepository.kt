@@ -1,5 +1,6 @@
 ﻿package com.tvbox.app.data
 
+import com.tvbox.app.BuildConfig
 import com.tvbox.app.domain.AiRecommendationResult
 import com.tvbox.app.domain.AiProviders
 import com.tvbox.app.domain.AppSettings
@@ -31,7 +32,9 @@ data class AiRequestConfig(
     val isCustom: Boolean = false,
 )
 
-internal fun AppSettings.userAiRequestConfigOrNull(): AiRequestConfig? {
+internal fun AppSettings.userAiRequestConfigOrNull(
+    defaultApiKey: String = BuildConfig.AI_API_KEY,
+): AiRequestConfig? {
     val provider = AiProviders.find(aiProviderId)
     if (provider.isCustom) {
         val config = customAiConfig ?: return null
@@ -39,10 +42,14 @@ internal fun AppSettings.userAiRequestConfigOrNull(): AiRequestConfig? {
         if (!config.apiKey.isAiApiKey() || !config.modelId.isAiModelId()) return null
         return AiRequestConfig(endpoints.chatCompletionsUrl, config.modelId, config.apiKey, isCustom = true)
     }
-    val config = aiModelConfigs[provider.id] ?: return null
-    val apiKey = config.apiKey.trim()
-    if (!apiKey.isAiApiKey()) return null
-    val model = config.modelId.trim().ifEmpty { provider.defaultModel }
+    val config = aiModelConfigs[provider.id]
+    val userKey = config?.apiKey?.trim().orEmpty()
+    val apiKey = when {
+        userKey.isAiApiKey() -> userKey
+        provider.id == AiProviders.default.id && defaultApiKey.trim().isAiApiKey() -> defaultApiKey.trim()
+        else -> return null
+    }
+    val model = config?.modelId?.trim().orEmpty().ifEmpty { provider.defaultModel }
     if (!model.isAiModelId()) return null
     return AiRequestConfig(provider.chatCompletionsUrl, model, apiKey)
 }

@@ -282,6 +282,7 @@ data class TvBoxUiState(
     val aiVoiceListening: Boolean = false,
     val aiError: String? = null,
     val aiResolvingKeyword: String? = null,
+    val defaultAiApiKey: String = BuildConfig.AI_API_KEY,
     val aiConfigDialogVisible: Boolean = false,
     val aiConfigServerUrl: String? = null,
     val aiConfigServerError: String? = null,
@@ -320,7 +321,7 @@ data class TvBoxUiState(
         get() = apiLines.firstOrNull { it.id == appSettings.homeApiLineId }
 
     internal val aiConfigured: Boolean
-        get() = appSettings.userAiRequestConfigOrNull() != null
+        get() = appSettings.userAiRequestConfigOrNull(defaultAiApiKey) != null
 
     internal val aiInputEnabled: Boolean
         get() = appSettingsLoaded && aiConfigured && !aiLoading && !aiVoiceListening && aiResolvingKeyword == null
@@ -355,6 +356,7 @@ class TvBoxViewModel(
     private val historyRepository: HistoryRepository,
     private val platformLiveFavoritesRepository: PlatformLiveFavoritesRepository,
     private val liveLineMemoryRepository: LiveLineMemoryRepository = InMemoryLiveLineMemoryRepository(),
+    private val defaultAiApiKey: String = BuildConfig.AI_API_KEY,
     private val platformLiveServiceUrl: String = BuildConfig.PLATFORM_LIVE_SERVICE_URL,
     private val localTvFileReader: suspend (String) -> Pair<String, List<LiveChannel>> = {
         error("当前设备无法读取文件路径。")
@@ -362,7 +364,7 @@ class TvBoxViewModel(
     private val phoneSearchHostProvider: () -> String = ::phoneFormLocalAddress,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) : ViewModel(scope) {
-    private val _state = MutableStateFlow(TvBoxUiState())
+    private val _state = MutableStateFlow(TvBoxUiState(defaultAiApiKey = defaultAiApiKey))
     val state: StateFlow<TvBoxUiState> = _state.asStateFlow()
 
     private var homeJob: Job? = null
@@ -1919,7 +1921,7 @@ class TvBoxViewModel(
     }
 
     private fun submitAiRecommendationInternal(query: String, refreshBatch: Boolean) {
-        val config = _state.value.appSettings.userAiRequestConfigOrNull() ?: return
+        val config = _state.value.appSettings.userAiRequestConfigOrNull(defaultAiApiKey) ?: return
         val trimmedQuery = query.trim()
         if (trimmedQuery.isBlank()) {
             _state.update { it.copy(aiVoiceListening = false, aiResults = emptyList(), aiError = "请输入找片需求") }
