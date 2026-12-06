@@ -65,6 +65,9 @@ import kotlinx.coroutines.launch
 import com.tvbox.app.data.ShortVideoComment
 import com.tvbox.app.data.ShortVideoPlatform
 import com.tvbox.app.data.ShortVideoPreflight
+import com.tvbox.app.domain.LiveDanmakuMessage
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -351,6 +354,34 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     var speedIndex by remember { mutableIntStateOf(0) } // 倍速，换视频后保持
     var okLongPressHandled by remember { mutableStateOf(false) }
     var redLongPressHandled by remember { mutableStateOf(false) }
+    var danmakuSettingsVisible by remember { mutableStateOf(false) }
+    val danmakuEnabled = platform.supportsDanmaku && state.appSettings.platformLiveDanmakuEnabled
+    val danmakuFlow = remember(item?.id) {
+        MutableSharedFlow<LiveDanmakuMessage>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
+    // 按视频播放进度同步发射时间轴弹幕；快进/快退时自动重新定位指针
+    LaunchedEffect(item?.id, state.shortVideoDanmaku, danmakuEnabled) {
+        val list = state.shortVideoDanmaku
+        if (!danmakuEnabled || list.isEmpty()) return@LaunchedEffect
+        var nextIndex = list.indexOfFirst { it.timeMs >= positionMs }.let { if (it < 0) list.size else it }
+        var lastPos = positionMs
+        var nextMsgId = 1L
+        snapshotFlow { positionMs to paused }.collect { (pos, isPaused) ->
+            if (isPaused) return@collect
+            if (pos < lastPos || pos - lastPos > 3_000L) {
+                nextIndex = list.indexOfFirst { it.timeMs >= pos }.let { if (it < 0) list.size else it }
+            }
+            lastPos = pos
+            var emitted = 0
+            while (nextIndex < list.size && list[nextIndex].timeMs <= pos) {
+                val entry = list[nextIndex++]
+                if (emitted < 5) {
+                    danmakuFlow.tryEmit(LiveDanmakuMessage(id = nextMsgId++, sender = "", text = entry.text))
+                    emitted++
+                }
+            }
+        }
+    }
     val commentsListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(state.shortVideoCommentsVisible) {
@@ -505,6 +536,24 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                         true
                     }
                     AndroidKeyEvent.KEYCODE_PROG_BLUE -> { actions.toggleShortVideoComments(); true }
+                    AndroidKeyEvent.KEYCODE_MENU -> {
+                        if (platform.supportsDanmaku) {
+                            danmakuSettingsVisible = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    AndroidKeyEvent.KEYCODE_PROG_GREEN -> {
+                        if (platform.supportsDanmaku) {
+                            val nextOn = !state.appSettings.platformLiveDanmakuEnabled
+                            actions.togglePlatformLiveDanmaku()
+                            seekHint = if (nextOn) "弹幕：开" else "弹幕：关"
+                            seekHintCount++
+                            showInfo()
+                        }
+                        true
+                    }
                     AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> true
                     // 确认键：显示视频信息；遥控器的播放键才是暂停 / 继续
                     AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER -> { showInfo(); true }
@@ -536,6 +585,30 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             },
             modifier = Modifier.fillMaxSize(),
         )
+        if (danmakuEnabled) {
+            DanmakuFlowOverlay(
+                messages = danmakuFlow,
+                key = item?.id.orEmpty(),
+                enabled = true,
+                paused = paused,
+                fontSizeSp = state.appSettings.danmakuFontSizeSp,
+                alphaPercent = state.appSettings.danmakuAlphaPercent,
+                areaPercent = state.appSettings.danmakuAreaPercent,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (danmakuSettingsVisible) {
+            DanmakuSettingsDialog(
+                settings = state.appSettings,
+                onUpdate = { enabled, fontSize, alpha, area ->
+                    actions.updateDanmakuSettings(enabled, fontSize, alpha, area)
+                },
+                onDismiss = {
+                    danmakuSettingsVisible = false
+                    runCatching { focus.requestFocus() }
+                },
+            )
+        }
         if (play == null && state.shortVideoError == null) {
             CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
         }
@@ -722,8 +795,10 @@ private val SHORT_VIDEO_KEYS = setOf(
     AndroidKeyEvent.KEYCODE_MEDIA_PAUSE,
     AndroidKeyEvent.KEYCODE_MEDIA_REWIND,
     AndroidKeyEvent.KEYCODE_PROG_RED,
+    AndroidKeyEvent.KEYCODE_PROG_GREEN,
     AndroidKeyEvent.KEYCODE_PROG_YELLOW,
     AndroidKeyEvent.KEYCODE_PROG_BLUE,
+    AndroidKeyEvent.KEYCODE_MENU,
 )
 
 /** 小红书扫码登录：二维码由解析服务向小红书申请，登录 Cookie 只保存在服务端。 */

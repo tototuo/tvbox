@@ -52,6 +52,9 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             playbackAgentAutoSwitchEnabled = prefs.getBoolean(KEY_PLAYBACK_AGENT_AUTO_SWITCH, true),
             liveStartFromRememberedLine = prefs.getBoolean(KEY_LIVE_START_FROM_REMEMBERED_LINE, true),
             platformLiveDanmakuEnabled = prefs.getBoolean(KEY_PLATFORM_LIVE_DANMAKU_ENABLED, true),
+            danmakuFontSizeSp = prefs.getInt(KEY_DANMAKU_FONT_SIZE_SP, 21).coerceIn(14, 40),
+            danmakuAlphaPercent = prefs.getInt(KEY_DANMAKU_ALPHA_PERCENT, 100).coerceIn(20, 100),
+            danmakuAreaPercent = prefs.getInt(KEY_DANMAKU_AREA_PERCENT, 50).coerceIn(20, 100),
             videoScaleMode = VideoScaleMode.fromStorageKey(prefs.getString(KEY_VIDEO_SCALE_MODE, null)),
             deviceMode = DeviceMode.fromStorageKey(prefs.getString(KEY_DEVICE_MODE, null)),
             defaultIntroSkipSeconds = prefs.getInt(KEY_INTRO_SKIP_DEFAULT, 0).coerceIn(0, MAX_INTRO_SKIP_SECONDS),
@@ -82,6 +85,9 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             .putBoolean(KEY_PLAYBACK_AGENT_AUTO_SWITCH, settings.playbackAgentAutoSwitchEnabled)
             .putBoolean(KEY_LIVE_START_FROM_REMEMBERED_LINE, settings.liveStartFromRememberedLine)
             .putBoolean(KEY_PLATFORM_LIVE_DANMAKU_ENABLED, settings.platformLiveDanmakuEnabled)
+            .putInt(KEY_DANMAKU_FONT_SIZE_SP, settings.danmakuFontSizeSp)
+            .putInt(KEY_DANMAKU_ALPHA_PERCENT, settings.danmakuAlphaPercent)
+            .putInt(KEY_DANMAKU_AREA_PERCENT, settings.danmakuAreaPercent)
             .putString(KEY_VIDEO_SCALE_MODE, settings.videoScaleMode.storageKey)
             .putString(KEY_DEVICE_MODE, settings.deviceMode.storageKey)
             .putInt(KEY_INTRO_SKIP_DEFAULT, settings.defaultIntroSkipSeconds.coerceIn(0, MAX_INTRO_SKIP_SECONDS))
@@ -133,6 +139,9 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
         const val KEY_PLAYBACK_AGENT_AUTO_SWITCH = "playback_agent_auto_switch"
         const val KEY_LIVE_START_FROM_REMEMBERED_LINE = "live_start_from_remembered_line"
         const val KEY_PLATFORM_LIVE_DANMAKU_ENABLED = "platform_live_danmaku_enabled"
+        const val KEY_DANMAKU_FONT_SIZE_SP = "danmaku_font_size_sp"
+        const val KEY_DANMAKU_ALPHA_PERCENT = "danmaku_alpha_percent"
+        const val KEY_DANMAKU_AREA_PERCENT = "danmaku_area_percent"
         const val KEY_VIDEO_SCALE_MODE = "video_scale_mode"
         const val KEY_DEVICE_MODE = "device_mode"
         const val KEY_INTRO_SKIP_DEFAULT = "intro_skip_default_seconds"

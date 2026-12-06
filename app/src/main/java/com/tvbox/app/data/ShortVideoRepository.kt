@@ -23,6 +23,8 @@ interface ShortVideoRepository {
     suspend fun interact(serviceUrl: String, item: ShortVideoItem, action: String, platform: ShortVideoPlatform)
     /** 上报播放历史（平台不支持时自动跳过）。 */
     suspend fun reportHistory(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform) {}
+    /** 拉取视频时间轴弹幕（平台不支持时返回空列表）。 */
+    suspend fun danmaku(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform): List<ShortVideoDanmakuItem> = emptyList()
 }
 
 @Serializable
@@ -92,6 +94,17 @@ data class ShortVideoCommentPage(
 )
 
 @Serializable
+data class ShortVideoDanmakuItem(
+    val timeMs: Long = 0L,
+    val text: String = "",
+)
+
+@Serializable
+private data class ShortVideoDanmakuPage(
+    val items: List<ShortVideoDanmakuItem> = emptyList(),
+)
+
+@Serializable
 private data class ShortVideoError(val error: String = "")
 
 class DefaultShortVideoRepository : ShortVideoRepository {
@@ -137,6 +150,15 @@ class DefaultShortVideoRepository : ShortVideoRepository {
     override suspend fun reportHistory(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform) {
         val path = platform.historyReportPath(item, ::encode) ?: return
         get(serviceUrl, path)
+    }
+
+    override suspend fun danmaku(
+        serviceUrl: String,
+        item: ShortVideoItem,
+        platform: ShortVideoPlatform,
+    ): List<ShortVideoDanmakuItem> {
+        val path = platform.danmakuPath(item, ::encode) ?: return emptyList()
+        return json.decodeFromString<ShortVideoDanmakuPage>(get(serviceUrl, path)).items
     }
 
     private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")

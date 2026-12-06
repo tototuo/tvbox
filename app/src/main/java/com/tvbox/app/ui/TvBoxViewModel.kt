@@ -6,6 +6,7 @@ import com.tvbox.app.data.AppSettingsRepository
 import com.tvbox.app.data.BilibiliLoginStatus
 import com.tvbox.app.data.DefaultShortVideoRepository
 import com.tvbox.app.data.ShortVideoComment
+import com.tvbox.app.data.ShortVideoDanmakuItem
 import com.tvbox.app.data.ShortVideoItem
 import com.tvbox.app.data.ShortVideoPlatform
 import com.tvbox.app.data.ShortVideoPlay
@@ -257,6 +258,7 @@ data class TvBoxUiState(
     val shortVideoLoading: Boolean = false,
     val shortVideoError: String? = null,
     val shortVideoPlay: ShortVideoPlay? = null, // 当前这条的播放地址
+    val shortVideoDanmaku: List<ShortVideoDanmakuItem> = emptyList(), // 当前视频时间轴弹幕（支持平台）
     // 右侧评论区（蓝键打开，返回键关闭）
     val shortVideoCommentsVisible: Boolean = false,
     val shortVideoComments: List<ShortVideoComment> = emptyList(),
@@ -395,6 +397,7 @@ class TvBoxViewModel(
     private var shortVideoFeedJob: Job? = null
     private var shortVideoPlayJob: Job? = null
     private var shortVideoCommentsJob: Job? = null
+    private var shortVideoDanmakuJob: Job? = null
     private val shortVideoPlayCache = mutableMapOf<String, ShortVideoPlay>() // 笔记 id → 播放地址（预取下一条）
     private val historyWriteMutex = Mutex()
     private var aiJob: Job? = null
@@ -758,6 +761,7 @@ class TvBoxViewModel(
         shortVideoFeedJob?.cancel()
         shortVideoPlayJob?.cancel()
         shortVideoCommentsJob?.cancel()
+        shortVideoDanmakuJob?.cancel()
         shortVideoPlayCache.clear()
         _state.update {
             it.copy(
@@ -767,6 +771,7 @@ class TvBoxViewModel(
                 shortVideoIndex = 0,
                 shortVideoCursor = "",
                 shortVideoPlay = null,
+                shortVideoDanmaku = emptyList(),
                 shortVideoError = null,
                 shortVideoCommentsVisible = false,
                 shortVideoComments = emptyList(),
@@ -827,9 +832,10 @@ class TvBoxViewModel(
             return
         }
         shortVideoCommentsJob?.cancel()
+        shortVideoDanmakuJob?.cancel()
         _state.update {
             it.copy(
-                shortVideoIndex = next, shortVideoPlay = null, shortVideoError = null,
+                shortVideoIndex = next, shortVideoPlay = null, shortVideoDanmaku = emptyList(), shortVideoError = null,
                 shortVideoCommentsVisible = false, shortVideoComments = emptyList(), shortVideoCommentsLoading = false,
             )
         }
@@ -853,6 +859,7 @@ class TvBoxViewModel(
         val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
         shortVideoPlayJob?.cancel()
         val platform = state.shortVideoPlatform
+        loadShortVideoDanmaku(item, platform)
         shortVideoPlayCache[item.id]?.let { cached ->
             _state.update { it.copy(shortVideoPlay = cached) }
             reportShortVideoHistory(item, platform)
@@ -881,6 +888,21 @@ class TvBoxViewModel(
         val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
         viewModelScope.launch {
             runCatching { shortVideoRepository.reportHistory(serviceUrl, item, platform) }
+        }
+    }
+
+    private fun loadShortVideoDanmaku(item: ShortVideoItem, platform: ShortVideoPlatform) {
+        shortVideoDanmakuJob?.cancel()
+        if (!platform.supportsDanmaku) {
+            _state.update { it.copy(shortVideoDanmaku = emptyList()) }
+            return
+        }
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        shortVideoDanmakuJob = viewModelScope.launch {
+            val list = runCatching { shortVideoRepository.danmaku(serviceUrl, item, platform) }.getOrDefault(emptyList())
+            if (_state.value.shortVideos.getOrNull(_state.value.shortVideoIndex)?.id == item.id) {
+                _state.update { it.copy(shortVideoDanmaku = list) }
+            }
         }
     }
 
@@ -1597,9 +1619,23 @@ class TvBoxViewModel(
     }
 
     fun togglePlatformLiveDanmaku() {
-        val updated = _state.value.appSettings.copy(
-            platformLiveDanmakuEnabled = !_state.value.appSettings.platformLiveDanmakuEnabled,
+        updateDanmakuSettings(enabled = !_state.value.appSettings.platformLiveDanmakuEnabled)
+    }
+
+    fun updateDanmakuSettings(
+        enabled: Boolean? = null,
+        fontSizeSp: Int? = null,
+        alphaPercent: Int? = null,
+        areaPercent: Int? = null,
+    ) {
+        val current = _state.value.appSettings
+        val updated = current.copy(
+            platformLiveDanmakuEnabled = enabled ?: current.platformLiveDanmakuEnabled,
+            danmakuFontSizeSp = fontSizeSp ?: current.danmakuFontSizeSp,
+            danmakuAlphaPercent = alphaPercent ?: current.danmakuAlphaPercent,
+            danmakuAreaPercent = areaPercent ?: current.danmakuAreaPercent,
         )
+        if (updated == current) return
         _state.update { it.copy(appSettings = updated) }
         saveSettings(updated)
     }
@@ -3152,7 +3188,8 @@ class TvBoxViewModel(
                     shortVideoFeedJob?.cancel()
                     shortVideoPlayJob?.cancel()
                     shortVideoCommentsJob?.cancel()
-                    _state.update { it.copy(shortVideoSourceSelected = false, xhsLoginDialogVisible = false) }
+                    shortVideoDanmakuJob?.cancel()
+                    _state.update { it.copy(shortVideoSourceSelected = false, shortVideoDanmaku = emptyList(), xhsLoginDialogVisible = false) }
                 } else {
                     _state.update { it.copy(screen = TvScreen.Home) }
                 }

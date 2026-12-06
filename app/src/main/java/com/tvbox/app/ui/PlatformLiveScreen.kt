@@ -615,6 +615,7 @@ private fun PlatformLivePlayerScreen(
         }
     }
 
+    var danmakuSettingsVisible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { playerFocusRequester.requestFocus() }
 
     Box(
@@ -648,8 +649,7 @@ private fun PlatformLivePlayerScreen(
                     }
                     AndroidKeyEvent.KEYCODE_MENU -> {
                         if (supportsLiveDanmaku(room.site)) {
-                            actions.togglePlatformLiveDanmaku()
-                            showBadge()
+                            danmakuSettingsVisible = true
                             true
                         } else {
                             false
@@ -690,6 +690,21 @@ private fun PlatformLivePlayerScreen(
                 site = room.site,
                 roomId = room.roomId,
                 enabled = state.appSettings.platformLiveDanmakuEnabled,
+                fontSizeSp = state.appSettings.danmakuFontSizeSp,
+                alphaPercent = state.appSettings.danmakuAlphaPercent,
+                areaPercent = state.appSettings.danmakuAreaPercent,
+            )
+        }
+        if (danmakuSettingsVisible) {
+            DanmakuSettingsDialog(
+                settings = state.appSettings,
+                onUpdate = { enabled, fontSize, alpha, area ->
+                    actions.updateDanmakuSettings(enabled, fontSize, alpha, area)
+                },
+                onDismiss = {
+                    danmakuSettingsVisible = false
+                    runCatching { playerFocusRequester.requestFocus() }
+                },
             )
         }
         if (session.interrupted && player != null) {
@@ -813,7 +828,7 @@ internal fun bilibiliLoginStatusLine(login: BilibiliLoginStatus?, error: String?
 }
 
 private fun supportsLiveDanmaku(site: String): Boolean =
-    site.lowercase() in setOf("douyu", "bilibili", "huya")
+    site.lowercase() in setOf("douyu", "bilibili", "huya", "xhs")
 
 private val PLATFORM_LIVE_PLAYER_KEYS = setOf(
     AndroidKeyEvent.KEYCODE_DPAD_LEFT,

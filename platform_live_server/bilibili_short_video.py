@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime
 import os
+import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -372,3 +374,44 @@ class BilibiliShortVideo(ShortVideoProvider):
                 raise PlatformResolverError(f"B站收藏失败：{payload.get('message') or code}")
             return {"ok": True, "action": action}
         raise PlatformResolverError(f"不支持的 B站操作：{action}")
+
+    def danmaku(self, bvid: str, token: str = "") -> dict[str, Any]:
+        """拉取 B站视频 XML 时间轴弹幕，按时间升序返回。"""
+        bvid = bvid.strip()
+        if not bvid:
+            return {"items": []}
+        try:
+            _, cid = self._split_token(bvid, token)
+        except PlatformResolverError:
+            return {"items": []}
+        if not cid:
+            return {"items": []}
+        referer = f"https://www.bilibili.com/video/{bvid}/"
+        try:
+            response = self.session.get(
+                f"https://comment.bilibili.com/{cid}.xml",
+                headers=self._headers(referer=referer),
+                timeout=self.timeout_seconds,
+            )
+            response.raise_for_status()
+            raw = response.content
+            if raw and not raw.lstrip().startswith(b"<"):
+                raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+            root = ET.fromstring(raw.decode("utf-8", errors="ignore"))
+        except (requests.RequestException, zlib.error, ET.ParseError):
+            return {"items": []}
+
+        items: list[dict[str, Any]] = []
+        for node in root.findall("d"):
+            text = (node.text or "").strip()
+            p_attr = node.attrib.get("p", "")
+            if not text or not p_attr:
+                continue
+            first = p_attr.split(",", 1)[0]
+            try:
+                time_ms = max(0, int(float(first) * 1000))
+            except ValueError:
+                continue
+            items.append({"timeMs": time_ms, "text": text})
+        items.sort(key=lambda entry: entry["timeMs"])
+        return {"items": items[:2000]}
