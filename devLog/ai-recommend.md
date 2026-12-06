@@ -1,5 +1,25 @@
 ﻿# AI 找片 - 2026-06-26
 
+## 2026-12-01 11:40 - 菜单键打开 AI 扫码输入
+
+- `AiRecommendScreen.kt` 给「手机扫码输入」加上绿色小号的「· 菜单键」，沿用搜索页的按钮样式。
+- `MainActivity.kt` 和 `SearchMenuShortcut.kt` 让可输入的 AI 推荐页复用菜单键。按下和松开须在同一输入页面，保留播放器的菜单键用途。`SearchMenuShortcutTest.kt` 覆盖 AI 页面和跨页松键。 [返回主日志](README.md)
+
+## 2026-12-01 11:17 - AI 推荐支持手机扫码输入
+
+- `AiRecommendScreen.kt` 在找片需求框左侧增加扫码入口。已完成大模型配置后，可以用手机填入找片需求，由电视提交到当前配置的模型。
+- `PhoneSearchServer.kt` 和 `TvBoxViewModel.kt` 复用已有扫码会话的校验与回收流程，手机页面和电视提示按 AI 推荐场景显示。 [返回主日志](README.md)
+
+## 2026-11-28 08:41 - AI 推荐增加配置引导
+
+- `AiRecommendScreen.kt` 在设置读取结束后检查当前服务商。配置不完整时显示「请先配置大模型」，默认聚焦「去配置」。
+- `TvBoxViewModel.kt` 在发送推荐请求前取得本机配置，缺少配置时直接返回，并保存大模型设置的返回入口。`SettingsScreen.kt` 从 AI 推荐进入时聚焦「大模型」的服务商行。
+- `AiRecommendationRepository.kt` 仅接收完整的用户配置。内置服务商可使用各自默认模型，自定义服务商还会检查 API 地址。`app/build.gradle.kts` 停止将默认 Key 写入 APK，`README.md` 同步配置路径。
+- `TvBoxBrowseRecoveryTest.kt` 覆盖空配置不发请求、设置返回和使用已配置服务商。`PhoneConfigServerTest.kt` 核对自定义配置缺少字段及地址无效时的判定。
+- 155 项单元测试成功，Release 构建及关键 Lint 通过。校验 APK 对齐与此前 v1.4.2 签名一致，包名 `com.tvbox.app`，版本 v1.4.2（10402）。
+- 测试包位于 `app/build/outputs/tvbox-test-apks/TVBox-v1.4.2-ai-setup-test.apk`，5248167 字节，SHA-256 为 `af93af9656f7915bffe215898485be4c7e5865baa23429353d0903c2ee228da3`。包含新版默认首页与关于页项目链接。设备验收待进行。
+- [返回主日志](README.md)
+
 ## 2026-08-02 09:53 - 更新 Agnes 默认模型与请求地址确认
 
 ## File Changes

@@ -18,9 +18,14 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
+data class AiPromptsServerSession(
+    val url: String,
+    val host: String,
+    val port: Int,
+)
+
 /**
  * 手机扫码编辑「AI 快捷推荐词」：电视上起一个一次性的局域网网页，手机里一行一个编辑后提交。
- * 写法与 [AiConfigServer] 一致（token 校验、只接受 /save 的 POST）。
  */
 class AiPromptsConfigServer(
     private val scope: CoroutineScope,
@@ -29,7 +34,7 @@ class AiPromptsConfigServer(
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
 
-    suspend fun start(currentPrompts: List<String>): AiConfigServerSession = withContext(Dispatchers.IO) {
+    suspend fun start(currentPrompts: List<String>): AiPromptsServerSession = withContext(Dispatchers.IO) {
         stop()
         val token = UUID.randomUUID().toString().replace("-", "")
         val socket = runCatching { ServerSocket(PREFERRED_PORT) }.getOrElse { ServerSocket(0) }
@@ -41,7 +46,7 @@ class AiPromptsConfigServer(
                 launch { runCatching { handleClient(client, token, currentPrompts) } }
             }
         }
-        AiConfigServerSession(url = "http://$host:${socket.localPort}/?token=$token", host = host, port = socket.localPort)
+        AiPromptsServerSession(url = "http://$host:${socket.localPort}/?token=$token", host = host, port = socket.localPort)
     }
 
     fun stop() {

@@ -1,4 +1,6 @@
-﻿package com.tvbox.app.domain
+package com.tvbox.app.domain
+
+import kotlinx.serialization.Serializable
 
 data class Category(
     val id: Int,
@@ -6,6 +8,7 @@ data class Category(
     val name: String,
 )
 
+@Serializable
 data class ApiLine(
     val id: String,
     val name: String,
@@ -29,6 +32,7 @@ data class Movie(
     val duration: String,
     val description: String,
     val playSources: List<PlaySource>,
+    val genres: List<String> = emptyList(),
 ) {
     val subtitle: String
         get() = listOf(year, area, language, remarks)
@@ -51,6 +55,7 @@ data class PlaySource(
     val lineId: String = "",
     val lineName: String = name,
     val sourceName: String = name,
+    val movieId: Int? = null,
 )
 
 data class PlayEpisode(
@@ -67,6 +72,7 @@ data class PagedMovies(
     val movies: List<Movie>,
 )
 
+@Serializable
 data class LiveChannel(
     val number: Int,
     val groupName: String,
@@ -74,10 +80,24 @@ data class LiveChannel(
     val lines: List<LiveChannelLine>,
 )
 
+@Serializable
 data class LiveChannelLine(
     val name: String,
     val url: String,
 )
+
+data class LiveChannelSource(
+    val id: String,
+    val name: String,
+    val channels: List<LiveChannel>,
+)
+
+data class LiveChannelCatalog(val sources: List<LiveChannelSource> = emptyList()) {
+    val allChannels: List<LiveChannel> = mergeLiveChannels(sources.map { it.channels })
+
+    fun channelsFor(sourceId: String?): List<LiveChannel> =
+        if (sourceId == null) allChannels else sources.firstOrNull { it.id == sourceId }?.channels.orEmpty()
+}
 
 data class PlatformLiveChannel(
     val number: Int,

@@ -1,5 +1,45 @@
 ﻿# 多来源影视加载优化 - 2026-08-25
 
+## 2026-11-27 20:38 - 默认视频源在线清单
+
+- 内置文件为 `app/src/main/resources/tvbox/default-video-sources.json`。对应整理表的 16 条正常和 7 条新地址。保留 TVBox 原有来源 ID，电影天堂采用同源 JSON 端点。第 3 和第 15 条返回一致的片库总量及首屏影片，因此作为 `tyyszy` 的主备地址。
+- `VideoSourceCatalogRepository.kt` 每个北京时间自然日首次进入前台后台检查。发送已验证本地清单的 ETag，304 只更新检查日期。200 验签、校验结构及修订号再写入缓存。连接失败后下次符合重试间隔的前台进入可再检查。
+- `MovieRepository.kt` 与 `TvBoxViewModel.kt` 分开系统源和自定义源。启动读取可信缓存或内置默认值，已缓存的变更在下一次返回首页、刷新首页或打开选源时生效。接口变更使用新的数据缓存键。
+- 服务地址为 <http://120.46.147.127/tvbox/sources.json>。独立路径由 Caddy 提供，签名私钥保存在 flexus 的 `/etc/tvbox-catalog/signing-key.pem`，仅 root 读取。原站由同一 Caddy 配置继续转发。
+- 更新清单时编辑内置 JSON、递增 `revision`，再运行 `python tools/publish_video_sources.py`。命令经 SSH 在服务器签名并原子替换清单。回退内容时发布更高修订号，APK 可继续读取当前缓存。
+- 上游 23 个地址分两轮均返回过首屏片单。公网清单、304、APK 公钥验证以及原站 HTTP 200 均通过。独立 IP 统计尚待接入。
+- 150 项单元测试及签名 Release 构建通过。验收包 `app/build/outputs/tvbox-test-apks/TVBox-v1.4.2-remote-sources-test.apk`，仍为 1.4.2（10402），SHA-256 为 `552f02883d83c310c366cab4e25c01b8e7e5b49889e27c6ab09fe13d1a479641`。
+- [返回主日志](README.md)
+
+## 2026-11-27 11:16 - 首页数据源测速与继续观看
+
+- `HomeCatalog.kt` 和 `MovieRepository.kt` 用实际首页首屏测量接口耗时。请求绕过缓存，最多 6 个并行，每个限 4 秒，区分可用、超时、请求失败和空片单。
+- 可用结果按耗时排序。关闭弹窗取消未完成的请求，首页首选源及现有故障回退由原有加载流程管理。
+- 单元测试覆盖缓存旁路、状态、并发上限、取消及推荐顺序。模拟器用两条受控接口验证首页和设置的推荐焦点。
+- [返回主日志](README.md)
+
+## 2026-11-20 10:05 - 区分搜索无匹配与视频源请求失败
+
+- `app/src/main/java/com/tvbox/app/data/MovieRepository.kt` 分开统计响应正常和请求失败的来源。成功返回空列表也计作正常响应，主动重试会重新查询处于冷却状态的来源。
+- `app/src/main/java/com/tvbox/app/ui/TvBoxViewModel.kt` 和 `SearchScreen.kt` 分别显示全失败、无匹配和部分失败。有结果时继续显示片单及失败线路数。
+- `app/src/test/java/com/tvbox/app/data/MovieRepositoryTest.kt` 和 `app/src/test/java/com/tvbox/app/ui/TvBoxBrowseRecoveryTest.kt` 用受控来源覆盖计数、重试和部分结果保留。
+
+## 2026-11-20 09:25 - 首页视频源自动切换
+
+用户反馈首选源量子失效时，首页直接显示请求超时。首页影片目录现在从当前源开始，按视频源列表顺序循环尝试，每个源的首屏请求最多等待 4 秒。单个来源超时、请求异常或没有可显示影片时继续尝试，全部试完才显示失败和重试入口。豆瓣热播接口失败、没有热播内容，或热播可用但当前源分类无法加载时，也会尝试影片目录。
+
+- `app/src/main/java/com/tvbox/app/data/HomeCatalog.kt` 处理有序候选、单源超时和取消，并将原来的分类 13 限定在量子。
+- `app/src/main/java/com/tvbox/app/data/MovieRepository.kt` 提供首页目录请求。重试首屏时重新请求此前返回空列表的源。
+- `app/src/main/java/com/tvbox/app/ui/TvBoxViewModel.kt` 在同一个首页任务内处理豆瓣、目录及分类，把实际来源、影片和分类一并应用。分类和翻页使用实际来源，详情重试使用影片自身的来源。
+- `app/src/main/java/com/tvbox/app/ui/SettingsScreen.kt` 读取已保存的首选源。自动切换只更新本次会话的实际来源。
+- `app/src/test/java/com/tvbox/app/data/MovieRepositoryTest.kt` 用受控响应覆盖首选正常、故障切换与翻页、超时和空响应、循环、重试及取消。
+
+### 验证
+
+- 2026-11-20 09:28 完成全量 118 项单元测试，含 5 项首页切源回归。Release 构建和 Release 关键 Lint 均通过。
+- 签名测试包为 `TVBox-v1.3.14-home-source-fallback-test.apk`（5099969 字节），版本为 1.3.14（10314）。APK 签名和 ZIP 对齐校验通过，SHA-256 为 `e99082961e24b43a6e401e266276fa34cb03ddae1d0bc36de630de24216d2af5`。
+- 电视盒子与真实视频源的故障场景待验收。
+
 ## 目标
 
 将 TVBox 的搜索与详情流程从单来源等待或全量等待，调整为适合电视端网络与性能条件的受控并行和渐进呈现。

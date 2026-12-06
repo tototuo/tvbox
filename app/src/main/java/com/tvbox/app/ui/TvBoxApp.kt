@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -33,18 +34,16 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -74,17 +73,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.tvbox.app.domain.AiProvider
-import com.tvbox.app.domain.AiProviders
-import com.tvbox.app.domain.ApiLine
+import androidx.compose.ui.unit.Dp
 import com.tvbox.app.domain.Category
-import com.tvbox.app.domain.PlaybackHealthSnapshot
-import com.tvbox.app.domain.TvFontScale
-import com.tvbox.app.domain.DeviceMode
+import com.tvbox.app.domain.HomeCatalogFilters
+import com.tvbox.app.domain.homeCatalogKind
+import com.tvbox.app.domain.AiProviders
 import com.tvbox.app.domain.TvTheme
 import com.tvbox.app.ui.components.AppHeader
 import com.tvbox.app.ui.components.AppNavigationRail
@@ -115,11 +111,7 @@ fun TvBoxApp(
 ) {
     val screenStateHolder = rememberSaveableStateHolder()
     Box(modifier = Modifier.fillMaxSize()) {
-        val showNavigationRail = state.appSettings.theme == TvTheme.Cinema &&
-            state.screen != TvScreen.Player &&
-            state.screen != TvScreen.Live &&
-            state.screen != TvScreen.ShortVideo
-        if (showNavigationRail) {
+        if (state.showCinemaNavigation) {
             Row(modifier = Modifier.fillMaxSize()) {
                 AppNavigationRail(
                     screen = state.screen,
@@ -153,13 +145,25 @@ fun TvBoxApp(
                 onStartAiVoiceInput = onStartAiVoiceInput,
             )
         }
-        AppUpdateDialog(
-            state = state,
-            actions = actions,
-            onStartUpdateDownload = onStartUpdateDownload,
-            onInstallUpdate = onInstallUpdate,
-            onSaveUpdateApk = onSaveUpdateApk,
-        )
+        val picker = state.homeSourcePicker
+        if (picker != null) {
+            HomeSourcePicker(
+                picker = picker,
+                lines = state.apiLines,
+                current = state.preferredHomeApiLine,
+                onScan = actions::startHomeSourceProbe,
+                onSelect = actions::selectHomeSource,
+                onDismiss = actions::dismissHomeSourcePicker,
+            )
+        } else {
+            AppUpdateDialog(
+                state = state,
+                actions = actions,
+                onStartUpdateDownload = onStartUpdateDownload,
+                onInstallUpdate = onInstallUpdate,
+                onSaveUpdateApk = onSaveUpdateApk,
+            )
+        }
         UpdateDownloadCard(
             state = state,
             onRetry = onStartUpdateDownload,
@@ -361,165 +365,167 @@ private fun HomeScreen(
     actions: TvBoxViewModel,
 ) {
     PageSurface { padding ->
-        val apiLineName = state.selectedApiLine?.name ?: "资源"
-        val cinemaTheme = state.appSettings.theme == TvTheme.Cinema
-        val homeSubtitle = when {
-            state.isShowingDoubanHot -> "豆瓣热播 / 共 ${state.total} 部"
-            state.doubanHotFallbackActive -> "$apiLineName 最近更新 / 共 ${state.total} 部"
-            else -> "$apiLineName 数据 / 共 ${state.total} 部影片"
+        val homePadding = if (state.appSettings.theme == TvTheme.Default) {
+            PaddingValues(start = TvDimens.PageHorizontalPadding, top = 20.dp, end = TvDimens.PageHorizontalPadding)
+        } else padding
+        BoxWithConstraints(Modifier.fillMaxSize().padding(homePadding)) {
+            HomeContent(state, actions, maxWidth)
         }
-        val allCategoryFocusRequester = remember { FocusRequester() }
-        val navigationFocusRequester = remember { FocusRequester() }
-        val navigationScope = rememberCoroutineScope()
-        var forceNavigationVisible by remember { mutableStateOf(false) }
-        var movingToNavigation by remember { mutableStateOf(false) }
-        var navigationUpHeld by remember { mutableStateOf(false) }
-        val movieGridState = rememberLazyGridState()
-        val homeFocus = rememberReturnFocus()
-        val homeTopContentVisible by remember {
-            derivedStateOf {
-                movieGridState.firstVisibleItemIndex == 0 &&
-                    movieGridState.firstVisibleItemScrollOffset == 0
-            }
-        }
-        val showHomeTopContent = forceNavigationVisible || homeTopContentVisible || state.homeLoading || state.homeError != null
-        LaunchedEffect(Unit) {
-            if (homeFocus.lastKey == null) runCatching { allCategoryFocusRequester.requestFocus() }
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .onPreviewKeyEvent { event ->
-                    if (event.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_DPAD_UP && navigationUpHeld) {
-                        if (event.type == KeyEventType.KeyUp) navigationUpHeld = false
-                        return@onPreviewKeyEvent true
-                    }
-                    if (event.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
-                    when (event.nativeKeyEvent.keyCode) {
-                        AndroidKeyEvent.KEYCODE_1,
-                        AndroidKeyEvent.KEYCODE_NUMPAD_1,
-                        -> {
-                            actions.openHistory()
-                            true
-                        }
-                        AndroidKeyEvent.KEYCODE_2,
-                        AndroidKeyEvent.KEYCODE_NUMPAD_2,
-                        -> {
-                            actions.openSearch()
-                            true
-                        }
-                        AndroidKeyEvent.KEYCODE_3,
-                        AndroidKeyEvent.KEYCODE_NUMPAD_3,
-                        -> {
-                            actions.openAiRecommend()
-                            true
-                        }
-                        AndroidKeyEvent.KEYCODE_4,
-                        AndroidKeyEvent.KEYCODE_NUMPAD_4,
-                        -> {
-                            actions.openLive()
-                            true
-                        }
-                        AndroidKeyEvent.KEYCODE_5,
-                        AndroidKeyEvent.KEYCODE_NUMPAD_5,
-                        -> {
-                            actions.openPlatformLive()
-                            true
-                        }
-                        AndroidKeyEvent.KEYCODE_6,
-                        AndroidKeyEvent.KEYCODE_NUMPAD_6,
-                        -> {
-                            actions.openShortVideo()
-                            true
-                        }
-                        AndroidKeyEvent.KEYCODE_7,
-                        AndroidKeyEvent.KEYCODE_NUMPAD_7,
-                        -> {
-                            actions.openSettings()
-                            true
-                        }
-                        else -> false
-                    }
+    }
+}
+
+@Composable
+private fun HomeContent(state: TvBoxUiState, actions: TvBoxViewModel, contentWidth: Dp) {
+    val apiLineName = state.selectedApiLine?.name ?: "资源"
+    val cinemaTheme = state.appSettings.theme == TvTheme.Cinema
+    val homeSubtitle = when {
+        state.isShowingDoubanHot -> "豆瓣热播 / 共 ${state.total} 部"
+        state.doubanHotFallbackActive -> "$apiLineName 最近更新 / 共 ${state.total} 部"
+        else -> "$apiLineName 数据 / 共 ${state.total} 部影片"
+    }
+    val allCategoryFocusRequester = remember { FocusRequester() }
+    val navigationFocusRequester = remember { FocusRequester() }
+    val navigationScope = rememberCoroutineScope()
+    var forceNavigationVisible by remember { mutableStateOf(false) }
+    var movingToNavigation by remember { mutableStateOf(false) }
+    var navigationUpHeld by remember { mutableStateOf(false) }
+    val movieGridState = rememberLazyGridState()
+    val homeFocus = rememberReturnFocus()
+    val homeTopContentVisible by remember {
+        derivedStateOf { movieGridState.isAtStart() }
+    }
+    val showHomeTopContent = forceNavigationVisible || homeTopContentVisible || state.homeLoading || state.homeError != null
+    LaunchedEffect(Unit) {
+        if (homeFocus.lastKey == null) runCatching { allCategoryFocusRequester.requestFocus() }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                if (event.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_DPAD_UP && navigationUpHeld) {
+                    if (event.type == KeyEventType.KeyUp) navigationUpHeld = false
+                    return@onPreviewKeyEvent true
                 }
-                .padding(padding),
-        ) {
-            AnimatedVisibility(visible = showHomeTopContent) {
-                Column {
+                if (event.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
+                when (event.nativeKeyEvent.keyCode) {
+                    AndroidKeyEvent.KEYCODE_1,
+                    AndroidKeyEvent.KEYCODE_NUMPAD_1,
+                    -> {
+                        actions.openHistory()
+                        true
+                    }
+                    AndroidKeyEvent.KEYCODE_2,
+                    AndroidKeyEvent.KEYCODE_NUMPAD_2,
+                    -> {
+                        actions.openSearch()
+                        true
+                    }
+                    AndroidKeyEvent.KEYCODE_3,
+                    AndroidKeyEvent.KEYCODE_NUMPAD_3,
+                    -> {
+                        actions.openAiRecommend()
+                        true
+                    }
+                    AndroidKeyEvent.KEYCODE_4,
+                    AndroidKeyEvent.KEYCODE_NUMPAD_4,
+                    -> {
+                        actions.openLive()
+                        true
+                    }
+                    AndroidKeyEvent.KEYCODE_5,
+                    AndroidKeyEvent.KEYCODE_NUMPAD_5,
+                    -> {
+                        actions.openPlatformLive()
+                        true
+                    }
+                    AndroidKeyEvent.KEYCODE_6,
+                    AndroidKeyEvent.KEYCODE_NUMPAD_6,
+                    -> {
+                        actions.openShortVideo()
+                        true
+                    }
+                    AndroidKeyEvent.KEYCODE_7,
+                    AndroidKeyEvent.KEYCODE_NUMPAD_7,
+                    -> {
+                        actions.openSettings()
+                        true
+                    }
+                    else -> false
+                }
+            },
+    ) {
+        AnimatedVisibility(visible = showHomeTopContent) {
+            Column {
+                val firstActionModifier = Modifier.focusRequester(navigationFocusRequester)
+                if (cinemaTheme) {
                     AppHeader(
-                        title = if (cinemaTheme) "首页" else "TVBox",
+                        title = "首页",
                         subtitle = homeSubtitle,
                         onHistory = actions::openHistory,
                         onSearch = actions::openSearch,
-                        onAiRecommend = actions::openAiRecommend,
-                        onLive = actions::openLive,
-                        onPlatformLive = actions::openPlatformLive,
-                        onShortVideo = actions::openShortVideo,
-                        onSettings = actions::openSettings,
-                        showShortcutActions = !cinemaTheme,
-                        firstActionModifier = Modifier.focusRequester(navigationFocusRequester),
+                        firstActionModifier = firstActionModifier,
                     )
-                    if (cinemaTheme && !state.isShowingDoubanHot) {
-                        state.movies.firstOrNull()?.let { featuredMovie ->
-                            FeaturedMovieHero(
-                                movie = featuredMovie,
-                                onOpen = { actions.openDetail(featuredMovie.id) },
-                            )
-                            Spacer(modifier = Modifier.height(TvDimens.SectionGap))
-                        }
-                    }
-                    HomeCategoryRows(
-                        state = state,
-                        onHot = actions::selectDoubanHot,
-                        onParent = actions::selectParentCategory,
-                        onChild = actions::selectChildCategory,
-                        hotCategoryModifier = Modifier.focusRequester(allCategoryFocusRequester),
+                } else {
+                    DefaultHomeHeader(
+                        sourceName = state.selectedApiLine?.name,
+                        fontScale = state.appSettings.fontScale.typographyScale,
+                        actions = actions,
+                        firstActionModifier = firstActionModifier,
                     )
-                    Spacer(modifier = Modifier.height(20.dp))
                 }
-            }
-            when {
-                state.homeLoading -> LoadingState(
-                    text = "正在加载影片",
-                    modifier = Modifier.weight(1f),
-                )
-                state.homeError != null -> ErrorState(
-                    message = state.homeError,
-                    onRetry = { actions.refreshHome(forceRefresh = true) },
-                    modifier = Modifier.weight(1f),
-                )
-                else -> MovieGrid(
+                if (cinemaTheme && !state.isShowingDoubanHot) {
+                    state.movies.firstOrNull()?.let { featuredMovie ->
+                        FeaturedMovieHero(
+                            movie = featuredMovie,
+                            onOpen = { actions.openDetail(featuredMovie.id) },
+                        )
+                        Spacer(modifier = Modifier.height(TvDimens.SectionGap))
+                    }
+                }
+                HomeCategoryRows(
                     state = state,
-                    gridState = movieGridState,
-                    onMovieClick = actions::openDetail,
-                    onDoubanHotClick = actions::openDoubanHotDetail,
-                    onLoadMore = actions::loadNextPage,
-                    focus = homeFocus,
-                    onContinue = { actions.resumeHistory(it, TvScreen.Home) },
-                    onMoveToNavigation = {
-                        navigationUpHeld = true
-                        forceNavigationVisible = true
-                        if (!movingToNavigation) {
-                            movingToNavigation = true
-                            navigationScope.launch {
-                                try {
-                                    movieGridState.scrollToItem(0, 0)
-                                    // The navigation can be outside composition until AnimatedVisibility expands it.
-                                    for (attempt in 0..20) {
-                                        withFrameNanos { }
-                                        if (runCatching { navigationFocusRequester.requestFocus() }.getOrDefault(false)) break
-                                    }
-                                } finally {
-                                    movingToNavigation = false
-                                }
-                            }
-                        }
-                    },
-                    onContentFocused = { if (!movingToNavigation) forceNavigationVisible = false },
-                    showSectionHeader = cinemaTheme,
-                    modifier = Modifier.weight(1f),
+                    contentWidth = contentWidth,
+                    onHot = actions::selectDoubanHot,
+                    onParent = actions::selectParentCategory,
+                    onChild = actions::selectChildCategory,
+                    onFilters = actions::selectHomeCatalogFilters,
+                    hotCategoryModifier = Modifier.focusRequester(allCategoryFocusRequester),
                 )
+                Spacer(modifier = Modifier.height(if (cinemaTheme) 20.dp else 14.dp))
             }
         }
+        MovieGrid(
+            state = state,
+            gridState = movieGridState,
+            onMovieClick = actions::openDetail,
+            onDoubanHotClick = actions::openDoubanHotDetail,
+            onLoadMore = actions::loadNextPage,
+            onRetryHome = { actions.refreshHome(forceRefresh = true) },
+            focus = homeFocus,
+            onContinue = { actions.resumeHistory(it, TvScreen.Home) },
+            onMoveToNavigation = {
+                navigationUpHeld = true
+                forceNavigationVisible = true
+                if (!movingToNavigation) {
+                    movingToNavigation = true
+                    navigationScope.launch {
+                        try {
+                            movieGridState.scrollToItem(0, 0)
+                            // The navigation can be outside composition until AnimatedVisibility expands it.
+                            for (attempt in 0..20) {
+                                withFrameNanos { }
+                                if (runCatching { navigationFocusRequester.requestFocus() }.getOrDefault(false)) break
+                            }
+                        } finally {
+                            movingToNavigation = false
+                        }
+                    }
+                }
+            },
+            onContentFocused = { if (!movingToNavigation) forceNavigationVisible = false },
+            contentWidth = contentWidth,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -728,352 +734,79 @@ private fun HistoryScreen(
 }
 
 @Composable
-private fun SettingsScreen(
-    state: TvBoxUiState,
-    actions: TvBoxViewModel,
-) {
-    PageSurface { padding ->
-        var confirmClearPlaybackStats by remember { mutableStateOf(false) }
-        var showIntroSettings by remember { mutableStateOf(false) }
-        if (showIntroSettings) {
-            IntroSkipDialog(state.appSettings.defaultIntroSkipSeconds, state.appSettings.defaultIntroSkipSeconds, false,
-                onDismiss = { showIntroSettings = false },
-                onSave = { actions.updateDefaultIntroSkipSeconds(it ?: 0) })
-        }
-        if (confirmClearPlaybackStats) {
-            TvConfirmDialog(
-                title = "清空线路统计",
-                message = "确定要清空线路质量统计吗？清空后播放管家会重新学习线路表现。",
-                confirmText = "清空",
-                onConfirm = {
-                    confirmClearPlaybackStats = false
-                    actions.clearPlaybackStats()
-                },
-                onDismiss = { confirmClearPlaybackStats = false },
-            )
-        }
-        if (state.aiConfigDialogVisible) {
-            AiConfigDialog(state = state, actions = actions)
-        }
-        if (state.aiPromptsDialogVisible) {
-            AiPromptsDialog(state = state, actions = actions)
-        }
-        if (state.videoApiConfigDialogVisible) {
-            VideoApiConfigDialog(state = state, actions = actions)
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "设置",
-                        style = MaterialTheme.typography.headlineLarge,
-                    )
-                    Text(
-                        text = "设备模式、外观与播放设置",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                SettingsActionButton(text = "返回", onClick = actions::goBack)
-            }
-            Spacer(modifier = Modifier.height(22.dp))
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = TvLayout.SettingsGridMinWidth),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsSectionTitle(
-                        title = "设备模式",
-                        subtitle = "默认使用电视模式；手机用户可选择手机模式。设置保存在本机。",
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    DeviceModeSetting(
-                        selectedMode = state.appSettings.deviceMode,
-                        onModeSelect = actions::updateDeviceMode,
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsSectionTitle(
-                        title = "外观",
-                        subtitle = "默认主题保留原有界面；影院主题使用左侧图标导航和影院色板。",
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    ThemeSetting(
-                        selectedTheme = state.appSettings.theme,
-                        onThemeSelect = actions::updateTheme,
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    FontScaleSetting(
-                        selectedFontScale = state.appSettings.fontScale,
-                        onFontScaleSelect = actions::updateFontScale,
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsSectionTitle(
-                        title = "视频接口",
-                        subtitle = "内置接口保留不变，可扫码添加 MacCms 自定义视频接口。",
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    HomeApiLineSetting(
-                        apiLines = state.apiLines,
-                        selectedApiLine = state.selectedApiLine,
-                        customLineCount = state.appSettings.customVideoApiLines.size,
-                        onSelect = actions::updateHomeApiLine,
-                        onOpenConfig = actions::openVideoApiConfigDialog,
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsSectionTitle(
-                        title = "大模型",
-                        subtitle = "未填写 API Key 时使用 APK 内置 AI 配置。",
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    AiProviderSetting(
-                        selectedProvider = AiProviders.find(state.appSettings.aiProviderId),
-                        modelName = state.appSettings.aiModelName,
-                        apiKey = state.appSettings.aiApiKey,
-                        onProviderSelect = actions::updateAiProvider,
-                        onOpenConfig = actions::openAiConfigDialog,
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsActionButton(
-                        text = "AI 快捷推荐词：${state.appSettings.aiQuickPrompts.size} 个 · 手机扫码编辑",
-                        onClick = actions::openAiPromptsDialog,
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsSectionTitle(
-                        title = "播放设置",
-                        subtitle = "默认片头长度可在播放页为当前影片或整部剧单独覆盖。",
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsActionButton(
-                        text = "默认跳过片头：${state.appSettings.defaultIntroSkipSeconds} 秒",
-                        onClick = { showIntroSettings = true },
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsSectionTitle(
-                        title = "播放管家",
-                        subtitle = "控制播放失败或卡顿时是否自动尝试其它线路。",
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    val fromRemembered = state.appSettings.liveStartFromRememberedLine
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = "电视直播起始线路", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = if (fromRemembered) {
-                                    "切到频道时从上次播放成功的线路开始"
-                                } else {
-                                    "切到频道时总是从线路 1（速度最快的）开始"
-                                },
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        SettingsActionButton(
-                            text = if (fromRemembered) "✓ 上次的线路" else "上次的线路",
-                            onClick = { actions.updateLiveStartFromRememberedLine(true) },
-                            selected = fromRemembered,
-                        )
-                        SettingsActionButton(
-                            text = if (!fromRemembered) "✓ 线路 1" else "线路 1",
-                            onClick = { actions.updateLiveStartFromRememberedLine(false) },
-                            selected = !fromRemembered,
-                        )
-                    }
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "自动换线",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = if (state.appSettings.playbackAgentAutoSwitchEnabled) {
-                                    "播放失败或缓冲过久时自动切换线路"
-                                } else {
-                                    "已关闭，播放器仍可手动换线"
-                                },
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = state.appSettings.playbackAgentAutoSwitchEnabled,
-                            onCheckedChange = actions::updatePlaybackAgentAutoSwitch,
-                        )
-                    }
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "线路质量统计",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = state.playbackHealth.qualitySummaryText(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        SettingsActionButton(
-                            text = "清空统计",
-                            enabled = state.playbackHealth.entryCount > 0,
-                            onClick = { confirmClearPlaybackStats = true },
-                        )
-                    }
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsSectionTitle(
-                        title = "更新",
-                        subtitle = "控制应用启动时是否自动检查 GitHub Release 更新。",
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "启动时检查更新",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = if (state.appSettings.checkUpdatesOnStartup) "已开启" else "已关闭",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (state.updateError != null) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = state.updateError,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            SettingsActionButton(
-                                text = if (state.updateChecking) "检查中" else "立即检查",
-                                enabled = !state.updateChecking,
-                                onClick = { actions.checkForAppUpdate(showError = true) },
-                            )
-                            Switch(
-                                checked = state.appSettings.checkUpdatesOnStartup,
-                                onCheckedChange = actions::updateStartupUpdateCheck,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
+internal fun AiConfigDialog(state: TvBoxUiState, actions: TvBoxViewModel) {
+    val isCustom = state.appSettings.aiProviderId == AiProviders.custom.id
+    PhoneConfigDialog(
+        title = if (isCustom) "手机扫码配置大模型" else "手机扫码配置 AI",
+        instructions = if (isCustom) "在手机上填写 API 地址和 Key，然后获取或手动填写模型。"
+            else "在手机上填写模型名称和 API Key，提交后同步到电视。",
+        url = state.aiConfigServerUrl,
+        savedMessage = state.aiConfigSavedMessage,
+        error = state.aiConfigServerError,
+        onRegenerate = actions::openAiConfigDialog,
+        onClose = actions::closeAiConfigDialog,
+    )
 }
 
 @Composable
-private fun AiConfigDialog(
-    state: TvBoxUiState,
-    actions: TvBoxViewModel,
+internal fun VideoApiConfigDialog(state: TvBoxUiState, actions: TvBoxViewModel) {
+    PhoneConfigDialog(
+        title = "手机扫码添加视频接口",
+        instructions = "在手机上填写接口名称和 MacCms 地址，提交后添加到电视的视频接口列表。",
+        url = state.videoApiConfigServerUrl,
+        savedMessage = state.videoApiConfigSavedMessage,
+        error = state.videoApiConfigServerError,
+        onRegenerate = actions::openVideoApiConfigDialog,
+        onClose = actions::closeVideoApiConfigDialog,
+    )
+}
+
+@Composable
+internal fun PhoneConfigDialog(
+    title: String,
+    instructions: String,
+    url: String?,
+    savedMessage: String?,
+    error: String?,
+    onRegenerate: () -> Unit,
+    onClose: () -> Unit,
 ) {
-    val configUrl = state.aiConfigServerUrl
     AlertDialog(
-        onDismissRequest = actions::closeAiConfigDialog,
-        title = { Text("手机扫码配置 AI") },
+        onDismissRequest = onClose,
+        title = { Text(title) },
         text = {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (configUrl == null) {
-                    Box(
-                        modifier = Modifier.size(220.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("正在启动配置服务...")
-                    }
-                } else {
-                    val qrBitmap = remember(configUrl) { createQrBitmap(configUrl, 320) }
+            when {
+                savedMessage != null -> Text(savedMessage, color = MaterialTheme.colorScheme.primary)
+                error != null -> Text(error, color = MaterialTheme.colorScheme.error)
+                url == null -> Text("正在启动配置服务…")
+                else -> Row(
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val qrBitmap = remember(url) { createQrBitmap(url, 320) }
                     Image(
                         bitmap = qrBitmap.asImageBitmap(),
-                        contentDescription = "AI 配置二维码",
-                        modifier = Modifier.size(220.dp),
+                        contentDescription = title,
+                        modifier = Modifier.size(200.dp),
                     )
-                }
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "使用手机扫描二维码",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = "或在同一局域网的手机浏览器访问地址：",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = configUrl ?: "正在生成地址...",
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "手机页面里填写模型名称和 API Key，确认后会自动同步到电视。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (state.aiConfigSavedMessage != null) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(instructions, style = MaterialTheme.typography.bodyMedium)
+                        Text("手机请连接设备所在网络的 WIFI。二维码 5 分钟有效。")
                         Text(
-                            text = state.aiConfigSavedMessage,
+                            text = url,
                             color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    if (state.aiConfigServerError != null) {
-                        Text(
-                            text = state.aiConfigServerError,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                         )
                     }
                 }
             }
         },
         confirmButton = {
-            SettingsActionButton(text = "完成", onClick = actions::closeAiConfigDialog)
+            if (error != null) SettingsActionButton(text = "重新生成", onClick = onRegenerate)
+            else SettingsActionButton(text = if (savedMessage == null) "关闭" else "完成", onClick = onClose)
         },
         dismissButton = {
-            SettingsActionButton(text = "取消", onClick = actions::closeAiConfigDialog)
+            if (error != null) TextButton(onClick = onClose) { Text("关闭") }
         },
     )
 }
@@ -1165,7 +898,7 @@ internal fun BilibiliLoginDialog(
 }
 
 @Composable
-private fun AiPromptsDialog(
+internal fun AiPromptsDialog(
     state: TvBoxUiState,
     actions: TvBoxViewModel,
 ) {
@@ -1227,147 +960,9 @@ private fun AiPromptsDialog(
     )
 }
 
-@Composable
-private fun VideoApiConfigDialog(
-    state: TvBoxUiState,
-    actions: TvBoxViewModel,
-) {
-    val configUrl = state.videoApiConfigServerUrl
-    AlertDialog(
-        onDismissRequest = actions::closeVideoApiConfigDialog,
-        title = { Text("手机扫码添加视频接口") },
-        text = {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (configUrl == null) {
-                    Box(
-                        modifier = Modifier.size(220.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("正在启动配置服务...")
-                    }
-                } else {
-                    val qrBitmap = remember(configUrl) { createQrBitmap(configUrl, 320) }
-                    Image(
-                        bitmap = qrBitmap.asImageBitmap(),
-                        contentDescription = "视频接口配置二维码",
-                        modifier = Modifier.size(220.dp),
-                    )
-                }
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "使用手机扫描二维码",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = "或在同一局域网的手机浏览器访问地址：",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = configUrl ?: "正在生成地址...",
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "手机页面里填写接口名称和 MacCms 地址，确认后会自动添加到电视的视频接口列表。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = "示例：https://example.com/api.php/provide/vod",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (state.videoApiConfigSavedMessage != null) {
-                        Text(
-                            text = state.videoApiConfigSavedMessage,
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    if (state.videoApiConfigServerError != null) {
-                        Text(
-                            text = state.videoApiConfigServerError,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            SettingsActionButton(text = "完成", onClick = actions::closeVideoApiConfigDialog)
-        },
-        dismissButton = {
-            SettingsActionButton(text = "取消", onClick = actions::closeVideoApiConfigDialog)
-        },
-    )
-}
-
-@Composable
-private fun AiProviderSetting(
-    selectedProvider: AiProvider,
-    modelName: String,
-    apiKey: String,
-    onProviderSelect: (String) -> Unit,
-    onOpenConfig: () -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val displayModelName = modelName.ifBlank { selectedProvider.defaultModel }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(0.9f)) {
-            Text(
-                text = "大模型选择",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Box {
-                SettingsActionButton(
-                    text = "${selectedProvider.name} ▾",
-                    onClick = { expanded = true },
-                )
-                DropdownMenu(
-                    expanded = expanded,
-                    onDismissRequest = { expanded = false },
-                ) {
-                    AiProviders.all.forEach { provider ->
-                        val selected = provider.id == selectedProvider.id
-                        DropdownMenuItem(
-                            text = { Text(if (selected) "已选 · ${provider.name}" else provider.name) },
-                            onClick = {
-                                expanded = false
-                                onProviderSelect(provider.id)
-                            },
-                        )
-                    }
-                }
-            }
-        }
-        SettingsActionButton(
-            text = "模型：$displayModelName",
-            onClick = onOpenConfig,
-            modifier = Modifier.weight(1.25f),
-        )
-        SettingsActionButton(
-            text = if (apiKey.isBlank()) "API Key：未配置" else "API Key：已配置",
-            onClick = onOpenConfig,
-            modifier = Modifier.weight(1.1f),
-        )
-    }
-}
-
 /** 电视上焦点要明显：用和设置页一样的按钮；打开时焦点默认在“取消”，防止误按确认。 */
 @Composable
-private fun TvConfirmDialog(
+internal fun TvConfirmDialog(
     title: String,
     message: String,
     confirmText: String,
@@ -1465,96 +1060,18 @@ internal fun SettingsActionButton(
 }
 
 @Composable
-private fun HomeApiLineSetting(
-    apiLines: List<ApiLine>,
-    selectedApiLine: ApiLine?,
-    customLineCount: Int,
-    onSelect: (String) -> Unit,
-    onOpenConfig: () -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "首页渲染数据",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-                text = selectedApiLine?.let { "当前使用：${it.name}" } ?: "请选择首页资源站",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = if (customLineCount > 0) {
-                    "已添加 $customLineCount 条自定义 MacCms 接口"
-                } else {
-                    "暂无自定义接口"
-                },
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box {
-                SettingsActionButton(
-                    text = "${selectedApiLine?.name ?: "选择资源"} ▾",
-                    enabled = apiLines.isNotEmpty(),
-                    onClick = { expanded = true },
-                )
-                DropdownMenu(
-                    expanded = expanded,
-                    onDismissRequest = { expanded = false },
-                ) {
-                    apiLines.forEach { line ->
-                        val selected = line.id == selectedApiLine?.id
-                        DropdownMenuItem(
-                            text = {
-                                Text(if (selected) "已选 · ${line.name}" else line.name)
-                            },
-                            onClick = {
-                                expanded = false
-                                onSelect(line.id)
-                            },
-                        )
-                    }
-                }
-            }
-            SettingsActionButton(
-                text = "添加接口",
-                onClick = onOpenConfig,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SettingsSectionTitle(
-    title: String,
-    subtitle: String,
-) {
-    Column {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-        )
-        Text(
-            text = subtitle,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
 private fun HomeCategoryRows(
     state: TvBoxUiState,
+    contentWidth: Dp,
     onHot: () -> Unit,
     onParent: (Int) -> Unit,
-    onChild: (Int) -> Unit,
+    onChild: (Int?) -> Unit,
+    onFilters: (HomeCatalogFilters) -> Unit,
     hotCategoryModifier: Modifier = Modifier,
 ) {
+    val defaultHome = state.appSettings.theme == TvTheme.Default
+    val showCount = defaultHome && state.total > 0 && !state.homeLoading && state.homeError == null
+    val inlineCount = showCount && contentWidth >= (640 * state.appSettings.fontScale.typographyScale).dp
     val parentCategories = state.categories.filter { it.parentId == 0 }
     val selectedParent = state.selectedParentCategoryId
         ?.let { parentId -> state.categories.firstOrNull { it.id == parentId } }
@@ -1563,47 +1080,95 @@ private fun HomeCategoryRows(
         .orEmpty()
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), // 留出聚焦放大和边框的空间
-        ) {
-            item {
-                CategoryPill(
-                    label = "热播",
-                    selected = state.homeFeedMode == HomeFeedMode.DoubanHot,
-                    onClick = onHot,
-                    modifier = hotCategoryModifier,
-                )
-            }
-            items(parentCategories, key = { it.id }) { category ->
-                CategoryPill(
-                    label = category.name,
-                    selected = state.selectedParentCategoryId == category.id,
-                    onClick = { onParent(category.id) },
-                )
-            }
-        }
-        if (selectedParent != null && childCategories.isNotEmpty()) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), // 留出聚焦放大和边框的空间
-        ) {
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), // 留出聚焦放大和边框的空间
+            ) {
                 item {
-                    CategoryPill(
+                    HomeCategory(
+                        label = "热播",
+                        selected = state.homeFeedMode == HomeFeedMode.DoubanHot,
+                        defaultHome = defaultHome,
+                        onClick = onHot,
+                        modifier = hotCategoryModifier,
+                    )
+                }
+                items(parentCategories, key = { it.id }) { category ->
+                    val label = if (defaultHome) when (category.name) {
+                        "电影片", "综艺片", "动漫片" -> category.name.removeSuffix("片")
+                        else -> category.name
+                    } else category.name
+                    HomeCategory(
+                        label = label,
+                        selected = state.selectedParentCategoryId == category.id,
+                        defaultHome = defaultHome,
+                        onClick = { onParent(category.id) },
+                    )
+                }
+            }
+            if (inlineCount) DefaultHomeFeedCount(state.total, state.page)
+        }
+        val catalogKind = selectedParent?.homeCatalogKind()
+        if (state.homeFeedMode == HomeFeedMode.Catalog && catalogKind != null) {
+            HomeCatalogFilterRows(state, catalogKind, childCategories, onChild, onFilters)
+        } else if (selectedParent != null && childCategories.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), // 留出聚焦放大和边框的空间
+            ) {
+                item {
+                    HomeCategory(
                         label = selectedParent.allChildrenLabel(),
                         selected = state.selectedCategoryId == null,
-                        onClick = { onParent(selectedParent.id) },
+                        defaultHome = defaultHome,
+                        onClick = { onChild(null) },
                     )
                 }
                 items(childCategories, key = { it.id }) { category ->
-                    CategoryPill(
+                    HomeCategory(
                         label = category.name,
                         selected = state.selectedCategoryId == category.id,
+                        defaultHome = defaultHome,
                         onClick = { onChild(category.id) },
                     )
                 }
             }
         }
+        if (showCount && !inlineCount) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                DefaultHomeFeedCount(state.total, state.page)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeCategory(
+    label: String,
+    selected: Boolean,
+    defaultHome: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (defaultHome) DefaultHomeCategory(label, selected, onClick, modifier)
+    else CategoryPill(label, selected, onClick, modifier)
+}
+
+private fun LazyGridState.isAtStart(): Boolean =
+    firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0
+
+private fun Modifier.homeNavigationUp(
+    enabled: () -> Boolean,
+    onMoveToNavigation: () -> Unit,
+): Modifier = onPreviewKeyEvent { event ->
+    val keyEvent = event.nativeKeyEvent
+    if (keyEvent.keyCode != AndroidKeyEvent.KEYCODE_DPAD_UP || !enabled()) {
+        false
+    } else {
+        if (event.type == KeyEventType.KeyDown && keyEvent.repeatCount == 0) onMoveToNavigation()
+        true
     }
 }
 
@@ -1614,7 +1179,8 @@ private fun MovieGrid(
     onMovieClick: (Int) -> Unit,
     onDoubanHotClick: (com.tvbox.app.domain.DoubanHotItem) -> Unit,
     onLoadMore: () -> Unit,
-    showSectionHeader: Boolean,
+    onRetryHome: () -> Unit,
+    contentWidth: Dp,
     focus: ReturnFocus,
     onContinue: (com.tvbox.app.domain.WatchHistoryItem) -> Unit,
     onMoveToNavigation: () -> Unit,
@@ -1622,24 +1188,42 @@ private fun MovieGrid(
     modifier: Modifier = Modifier,
 ) {
     var loadMoreFocused by remember { mutableStateOf(false) }
-    val contextKey = "${state.selectedApiLineId}:${state.homeFeedMode}:${state.selectedParentCategoryId}:${state.selectedCategoryId}"
+    val contextKey = "${state.selectedApiLineId}:${state.homeFeedMode}:${state.selectedParentCategoryId}:${state.selectedCategoryId}:${state.homeCatalogFilters}"
     var savedContext by rememberSaveable { mutableStateOf(contextKey) }
     LaunchedEffect(contextKey) {
         if (savedContext != contextKey) {
-            focus.reset()
+            if (focus.lastKey?.startsWith("continue:") != true) focus.reset()
             gridState.scrollToItem(0)
             savedContext = contextKey
         }
         loadMoreFocused = false
     }
     val recent = state.historyItems.continueWatching()
-    val itemOffset = (if (recent.isNotEmpty()) 1 else 0) + (if (state.homeNotice != null) 1 else 0)
+    val feedUnavailable = state.homeLoading || state.homeError != null
+    val defaultHome = state.appSettings.theme == TvTheme.Default
+    val showFeedTitle = defaultHome && !feedUnavailable && state.homeItemCount > 0
+    val itemOffset = listOf(recent.isNotEmpty(), state.homeNotice != null, showFeedTitle).count { it }
+    val gridGap = if (defaultHome) 16.dp else 18.dp
+    val minPosterWidth = TvLayout.PosterGridMinWidth
+    val posterSlots = ((contentWidth + gridGap) / (minPosterWidth * 0.9f + gridGap)).toInt().coerceIn(1, 6)
+    val columns = if (defaultHome) GridCells.Fixed(posterSlots) else GridCells.Adaptive(minPosterWidth)
+    val resumeGap = if (defaultHome) 16.dp else 12.dp
+    val resumeSlots = ((contentWidth + resumeGap) / (144.dp + resumeGap)).toInt().coerceIn(1, 4)
+    val resumeWidth = if (defaultHome) (contentWidth - resumeGap * (resumeSlots - 1)) / resumeSlots else 220.dp
     val focusItems = recent.map { "continue:${it.apiLineId}:${it.movieId}" to 0 } +
         if (state.isShowingDoubanHot) state.doubanHotMovies.mapIndexed { index, item -> "douban:${item.doubanId}" to index + itemOffset }
         else state.movies.mapIndexed { index, movie -> "${movie.apiLineId}:${movie.id}" to index + itemOffset }
     RestoreGridFocus(focus, gridState, focusItems)
+    fun posterFocusModifier(key: String, index: Int): Modifier {
+        val modifier = focus.modifier(key, index + itemOffset)
+            .onFocusChanged { if (it.hasFocus) onContentFocused() }
+        // A scrolled-away heading can also hide the navigation when the history strip is absent.
+        return if (defaultHome && recent.isEmpty() && index < posterSlots) {
+            modifier.homeNavigationUp(enabled = { !gridState.isAtStart() }, onMoveToNavigation)
+        } else modifier
+    }
     Column(modifier = modifier.fillMaxSize()) {
-        if (showSectionHeader) {
+        if (!defaultHome && !feedUnavailable) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1659,45 +1243,54 @@ private fun MovieGrid(
             }
         }
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = TvLayout.PosterGridMinWidth),
+            columns = columns,
             state = gridState,
             // 上、左右留出聚焦放大和边框的空间
             contentPadding = PaddingValues(start = 10.dp, top = 12.dp, end = 10.dp, bottom = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+            horizontalArrangement = Arrangement.spacedBy(gridGap),
+            verticalArrangement = Arrangement.spacedBy(if (defaultHome) 14.dp else 22.dp),
             modifier = Modifier.weight(1f),
         ) {
             if (recent.isNotEmpty()) {
                 item(key = "continue-watching", span = { GridItemSpan(maxLineSpan) }) {
-                    Column(Modifier.padding(bottom = 16.dp)) {
-                        Text("继续观看", style = MaterialTheme.typography.titleLarge)
-                        Spacer(Modifier.height(8.dp))
+                    Column(Modifier.padding(bottom = if (defaultHome) 0.dp else 16.dp)) {
+                        if (defaultHome) DefaultHomeSectionTitle("继续观看")
+                        else Text("继续观看", style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(if (defaultHome) 10.dp else 8.dp))
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(resumeGap),
                             // 横向列表会裁掉超出部分：两侧和上下留出聚焦放大和边框的空间
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier.onPreviewKeyEvent { event ->
-                                if (event.nativeKeyEvent.keyCode != AndroidKeyEvent.KEYCODE_DPAD_UP) false
-                                else {
-                                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) onMoveToNavigation()
-                                    true
-                                }
-                            }.focusGroup(),
+                            modifier = Modifier.homeNavigationUp(enabled = { true }, onMoveToNavigation).focusGroup(),
                         ) {
                             items(recent, key = { "${it.apiLineId}:${it.movieId}" }) { history ->
-                                HistoryItemCard(history, {
-                                    focus.mark("continue:${history.apiLineId}:${history.movieId}", 0)
+                                val key = "continue:${history.apiLineId}:${history.movieId}"
+                                val open = {
+                                    focus.mark(key, 0)
                                     onContinue(history)
-                                },
-                                    Modifier.width(220.dp).then(focus.modifier("continue:${history.apiLineId}:${history.movieId}", 0))
-                                        .onFocusChanged { if (it.hasFocus) onContentFocused() })
+                                }
+                                val cardModifier = Modifier.width(resumeWidth).then(focus.modifier(key, 0))
+                                    .onFocusChanged { if (it.hasFocus) onContentFocused() }
+                                if (defaultHome) DefaultHomeResumeCard(history, open, cardModifier)
+                                else HistoryItemCard(history, open, cardModifier)
                             }
                         }
                     }
                 }
             }
+            if (feedUnavailable) {
+                item(key = "home-feed-status", span = { GridItemSpan(maxLineSpan) }) {
+                    val statusModifier = Modifier.fillMaxWidth().heightIn(min = 180.dp)
+                    if (state.homeLoading) {
+                        LoadingState("正在加载影片", statusModifier)
+                    } else {
+                        ErrorState(checkNotNull(state.homeError), onRetryHome, statusModifier)
+                    }
+                }
+                return@LazyVerticalGrid
+            }
             state.homeNotice?.let { notice ->
-                item(span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "home-feed-notice", span = { GridItemSpan(maxLineSpan) }) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1714,36 +1307,37 @@ private fun MovieGrid(
                     }
                 }
             }
+            if (showFeedTitle) {
+                item(key = "home-feed-title", span = { GridItemSpan(maxLineSpan) }) {
+                    DefaultHomeSectionTitle(if (state.isShowingDoubanHot) "豆瓣热播剧集" else "影视列表")
+                }
+            }
             if (state.isShowingDoubanHot) {
-                items(state.doubanHotMovies, key = { it.doubanId.ifBlank { it.title } }) { item ->
-                    DoubanHotPosterCard(
-                        item = item,
-                        resolving = state.resolvingDoubanHotId == item.doubanId,
-                        onClick = {
-                            focus.mark("douban:${item.doubanId}", state.doubanHotMovies.indexOf(item) + itemOffset)
-                            onDoubanHotClick(item)
-                        },
-                        modifier = focus.modifier("douban:${item.doubanId}", state.doubanHotMovies.indexOf(item) + itemOffset)
-                            .onFocusChanged { if (it.hasFocus) onContentFocused() },
-                        posterAspectRatio = 0.78f,
-                    )
+                itemsIndexed(state.doubanHotMovies, key = { _, item -> item.doubanId.ifBlank { item.title } }) { index, item ->
+                    val key = "douban:${item.doubanId}"
+                    val open = {
+                        focus.mark(key, index + itemOffset)
+                        onDoubanHotClick(item)
+                    }
+                    val cardModifier = posterFocusModifier(key, index)
+                    val resolving = state.resolvingDoubanHotId == item.doubanId
+                    if (defaultHome) DefaultHomeDoubanCard(item, resolving, open, cardModifier)
+                    else DoubanHotPosterCard(item, resolving, open, cardModifier, posterAspectRatio = 0.78f)
                 }
             } else {
-                items(state.movies, key = { "${it.apiLineId}-${it.id}" }) { movie ->
-                    MoviePosterCard(
-                        movie = movie,
-                        onClick = {
-                            focus.mark("${movie.apiLineId}:${movie.id}", state.movies.indexOf(movie) + itemOffset)
-                            onMovieClick(movie.id)
-                        },
-                        modifier = focus.modifier("${movie.apiLineId}:${movie.id}", state.movies.indexOf(movie) + itemOffset)
-                            .onFocusChanged { if (it.hasFocus) onContentFocused() },
-                        posterAspectRatio = 0.78f,
-                    )
+                itemsIndexed(state.movies, key = { _, movie -> "${movie.apiLineId}-${movie.id}" }) { index, movie ->
+                    val key = "${movie.apiLineId}:${movie.id}"
+                    val open = {
+                        focus.mark(key, index + itemOffset)
+                        onMovieClick(movie.id)
+                    }
+                    val cardModifier = posterFocusModifier(key, index)
+                    if (defaultHome) DefaultHomeMovieCard(movie, open, cardModifier)
+                    else MoviePosterCard(movie, open, cardModifier, posterAspectRatio = 0.78f)
                 }
             }
             if (state.canLoadMore || state.loadingMore) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "home-load-more", span = { GridItemSpan(maxLineSpan) }) {
                     Row(
                         modifier = Modifier.padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.Center,
@@ -1756,7 +1350,7 @@ private fun MovieGrid(
                             },
                             modifier = Modifier.onFocusChanged { focusState ->
                                 if (focusState.isFocused) {
-                                    if (!loadMoreFocused && !state.loadingMore) {
+                                    if (!loadMoreFocused && state.canLoadMore && !state.homeLoadMoreFailed) {
                                         onLoadMore()
                                     }
                                     loadMoreFocused = true
@@ -1765,7 +1359,11 @@ private fun MovieGrid(
                                 }
                             },
                         ) {
-                            Text(if (state.loadingMore) "加载中..." else "加载更多")
+                            Text(when {
+                                state.loadingMore -> "加载中..."
+                                state.homeLoadMoreFailed -> "加载失败，重试本页"
+                                else -> "加载更多"
+                            })
                         }
                     }
                 }
@@ -1782,104 +1380,9 @@ private fun MovieGrid(
     }
 }
 
-@Composable
-private fun ThemeSetting(
-    selectedTheme: TvTheme,
-    onThemeSelect: (TvTheme) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text("界面主题", style = MaterialTheme.typography.titleMedium)
-            Text(
-                text = "当前：${selectedTheme.displayName}",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = "选择后立即生效，设置会保存到本机。",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TvTheme.entries.forEach { theme ->
-                SettingsActionButton(
-                    text = if (selectedTheme == theme) "✓ ${theme.displayName}" else theme.displayName,
-                    selected = selectedTheme == theme,
-                    onClick = { onThemeSelect(theme) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DeviceModeSetting(selectedMode: DeviceMode, onModeSelect: (DeviceMode) -> Unit) {
-    val context = LocalContext.current
-    val detectedMode = remember(context) { context.detectDeviceMode() }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("当前：${selectedMode.displayName}", style = MaterialTheme.typography.titleMedium)
-        Text(selectedMode.description, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall)
-        Text("系统自动识别：${detectedMode.displayName}。播放行为以你的选择为准。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), // 留出聚焦放大和边框的空间
-        ) {
-            items(DeviceMode.entries, key = { it.storageKey }) { mode ->
-                SettingsActionButton(
-                    text = if (selectedMode == mode) "✓ ${mode.displayName}" else mode.displayName,
-                    selected = selectedMode == mode,
-                    onClick = { onModeSelect(mode) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FontScaleSetting(
-    selectedFontScale: TvFontScale,
-    onFontScaleSelect: (TvFontScale) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("字体大小", style = MaterialTheme.typography.titleMedium)
-        Text(
-            text = "当前：${selectedFontScale.displayName}。文字和内容卡片会立即按此大小调整。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), // 留出聚焦放大和边框的空间
-        ) {
-            items(TvFontScale.entries, key = { it.storageKey }) { fontScale ->
-                SettingsActionButton(
-                    text = if (selectedFontScale == fontScale) {
-                        "✓ ${fontScale.displayName}"
-                    } else {
-                        fontScale.displayName
-                    },
-                    selected = selectedFontScale == fontScale,
-                    onClick = { onFontScaleSelect(fontScale) },
-                )
-            }
-        }
-    }
-}
-
 private fun Category.allChildrenLabel(): String {
     val baseName = name.removeSuffix("片")
     return "全部$baseName"
-}
-
-private fun PlaybackHealthSnapshot.qualitySummaryText(): String {
-    if (entryCount <= 0) return "暂无线路质量记录"
-    return "已记录 $entryCount 条线路表现｜成功 $successCount｜失败 $failureCount｜卡顿 $slowBufferCount｜保留最近 30 天"
 }
 
 internal fun createQrBitmap(content: String, size: Int): Bitmap {

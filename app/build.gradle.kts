@@ -29,7 +29,6 @@ val releaseStoreFile = configProperty("TVBOX_RELEASE_STORE_FILE")
 val releaseStorePassword = configProperty("TVBOX_RELEASE_STORE_PASSWORD")
 val releaseKeyAlias = configProperty("TVBOX_RELEASE_KEY_ALIAS")
 val releaseKeyPassword = configProperty("TVBOX_RELEASE_KEY_PASSWORD")
-val aiApiKey = configProperty("TVBOX_AI_API_KEY")
 val platformLiveServiceUrl = configProperty("TVBOX_PLATFORM_LIVE_SERVICE_URL")
 // 在线更新清单地址；留空则关闭更新检查（自签名版本装不上作者的官方包）
 val updateManifestUrl = configProperty("TVBOX_UPDATE_MANIFEST_URL")
@@ -50,9 +49,8 @@ android {
         applicationId = "com.tvbox.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 10314
-        versionName = "1.3.14"
-        buildConfigField("String", "AI_API_KEY", aiApiKey.toBuildConfigString())
+        versionCode = 10404
+        versionName = "1.4.4"
         buildConfigField("String", "PLATFORM_LIVE_SERVICE_URL", platformLiveServiceUrl.toBuildConfigString())
         buildConfigField("String", "UPDATE_MANIFEST_URL", updateManifestUrl.toBuildConfigString())
         buildConfigField("String", "LIVE_SOURCE_URLS", liveSourceUrls.toBuildConfigString())

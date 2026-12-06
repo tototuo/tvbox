@@ -4,12 +4,13 @@ import kotlinx.serialization.Serializable
 
 data class AppSettings(
     val homeApiLineId: String = "liangzi",
+    val homeSourcePromptHandled: Boolean = false,
     val customVideoApiLines: List<CustomVideoApiLine> = emptyList(),
     val theme: TvTheme = TvTheme.Default,
     val fontScale: TvFontScale = TvFontScale.Normal,
     val aiProviderId: String = AiProviders.default.id,
-    val aiModelName: String = AiProviders.default.defaultModel,
-    val aiApiKey: String = "",
+    val aiModelConfigs: Map<String, AiModelConfig> = emptyMap(),
+    val customAiConfig: CustomAiConfig? = null,
     val aiQuickPrompts: List<String> = DEFAULT_AI_QUICK_PROMPTS,
     val checkUpdatesOnStartup: Boolean = true,
     val playbackAgentAutoSwitchEnabled: Boolean = true,
@@ -19,6 +20,23 @@ data class AppSettings(
     val deviceMode: DeviceMode = DeviceMode.Television,
     val defaultIntroSkipSeconds: Int = 0,
     val introSkipOverrides: Map<String, Int> = emptyMap(),
+    val tvSources: TvSourceSettings = TvSourceSettings(),
+)
+
+@Serializable
+data class TvSourceSettings(
+    val useDefaultSources: Boolean = true,
+    val customSources: List<CustomTvSource> = emptyList(),
+)
+
+@Serializable
+data class CustomTvSource(
+    val id: String,
+    val name: String,
+    val subscriptionUrl: String?,
+    val selectedGroups: Set<String>,
+    val channelCount: Int,
+    val localChannels: List<LiveChannel> = emptyList(),
 )
 
 enum class DeviceMode(val storageKey: String, val displayName: String, val description: String) {
@@ -93,11 +111,18 @@ fun List<CustomVideoApiLine>.toApiLines(): List<ApiLine> {
     return map { it.toApiLine() }
 }
 
+@Serializable
+data class AiModelConfig(val modelId: String, val apiKey: String)
+
+@Serializable
+data class CustomAiConfig(val apiBaseUrl: String, val modelId: String, val apiKey: String)
+
 data class AiProvider(
     val id: String,
     val name: String,
     val apiBaseUrl: String,
     val defaultModel: String,
+    val isCustom: Boolean = false,
 ) {
     val chatCompletionsUrl: String
         get() {
@@ -111,6 +136,8 @@ data class AiProvider(
 }
 
 object AiProviders {
+    val custom = AiProvider("custom", "自定义", "", "", isCustom = true)
+
     val all = listOf(
         AiProvider(
             id = "agnes",
@@ -136,6 +163,7 @@ object AiProviders {
             apiBaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
             defaultModel = "qwen-plus",
         ),
+        custom,
     )
 
     val default: AiProvider = all.first()

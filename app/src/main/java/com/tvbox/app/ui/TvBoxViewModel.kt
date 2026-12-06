@@ -11,9 +11,7 @@ import com.tvbox.app.data.ShortVideoPlay
 import com.tvbox.app.data.ShortVideoRepository
 import com.tvbox.app.data.XhsLoginStatus
 import com.tvbox.app.BuildConfig
-import com.tvbox.app.data.AiConfigServer
 import com.tvbox.app.data.AiPromptsConfigServer
-import com.tvbox.app.data.AiRequestConfig
 import com.tvbox.app.data.AiRecommendationRepository
 import com.tvbox.app.data.AppUpdateRepository
 import com.tvbox.app.data.DefaultAiRecommendationRepository
@@ -25,14 +23,32 @@ import com.tvbox.app.data.HistoryRepository
 import com.tvbox.app.data.InMemoryLiveLineMemoryRepository
 import com.tvbox.app.data.LiveLineMemoryRepository
 import com.tvbox.app.data.LiveRepository
+import com.tvbox.app.data.LOCAL_TV_SOURCE_PATH_HINT
+import com.tvbox.app.data.LocalTvPathPermissionRequired
+import com.tvbox.app.data.normalizeLocalTvSourcePath
 import com.tvbox.app.data.MovieRepository
+import com.tvbox.app.data.VideoSourceCatalogRepository
+import com.tvbox.app.data.MovieDetailUpdate
 import com.tvbox.app.data.PlaybackHealthRepository
 import com.tvbox.app.data.DefaultPlatformLiveRepository
 import com.tvbox.app.data.PlatformLiveRepository
 import com.tvbox.app.data.PlatformLiveFavoritesRepository
-import com.tvbox.app.data.VideoApiConfigServer
+import com.tvbox.app.data.PhoneFormServer
+import com.tvbox.app.data.PhoneFormSubmission
 import com.tvbox.app.data.PhoneSearchServer
+import com.tvbox.app.data.PhoneSearchMode
+import com.tvbox.app.data.phoneFormLocalAddress
+import com.tvbox.app.data.aiConfigServer
+import com.tvbox.app.data.customAiConfigServer
+import com.tvbox.app.data.userAiRequestConfigOrNull
+import com.tvbox.app.data.videoApiConfigServer
+import com.tvbox.app.data.normalizeTvSubscriptionUrl
+import com.tvbox.app.data.tvSourcePhoneForm
+import com.tvbox.app.data.getHomeCategoriesOrNull
+import com.tvbox.app.data.loadAvailableHomeCatalog
+import com.tvbox.app.data.probeHomeSources
 import com.tvbox.app.domain.AiRecommendationItem
+import com.tvbox.app.domain.AiModelConfig
 import com.tvbox.app.domain.AppSettings
 import com.tvbox.app.domain.introSkipKey
 import com.tvbox.app.domain.withIntroSkipOverride
@@ -42,8 +58,15 @@ import com.tvbox.app.domain.ApiLine
 import com.tvbox.app.domain.AppUpdate
 import com.tvbox.app.domain.Category
 import com.tvbox.app.domain.CustomVideoApiLine
+import com.tvbox.app.domain.CustomTvSource
 import com.tvbox.app.domain.DoubanHotItem
+import com.tvbox.app.domain.HomeCatalogFacets
+import com.tvbox.app.domain.HomeCatalogFilters
+import com.tvbox.app.domain.homeCatalogKind
+import com.tvbox.app.domain.homeFilterSupport
+import com.tvbox.app.domain.observe
 import com.tvbox.app.domain.LiveChannel
+import com.tvbox.app.domain.LiveChannelCatalog
 import com.tvbox.app.domain.parseAiQuickPrompts
 import com.tvbox.app.domain.lineMemoryKey
 import com.tvbox.app.domain.nextLiveLineAfterFailure
@@ -61,14 +84,22 @@ import com.tvbox.app.domain.ResolvedPlatformLiveStream
 import com.tvbox.app.domain.WatchHistoryItem
 import com.tvbox.app.domain.TvTheme
 import com.tvbox.app.domain.TvFontScale
+import com.tvbox.app.domain.TvSourceSettings
 import com.tvbox.app.domain.findBestTitleMatchIndex
 import com.tvbox.app.domain.playbackHealthKey
+import com.tvbox.app.domain.resumeEpisodeIndex
 import com.tvbox.app.domain.toApiLines
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
@@ -79,6 +110,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+import kotlin.coroutines.ContinuationInterceptor
 
 enum class TvScreen {
     Home,
@@ -111,14 +144,26 @@ data class AiRecommendationUiItem(
     val recommendation: AiRecommendationItem,
 )
 
+data class HistoryResumeState(
+    val item: WatchHistoryItem,
+    val searching: Boolean = true,
+    val recoveryEnabled: Boolean = true,
+    val failedUrls: Set<String> = emptySet(),
+    val failurePositionMs: Long? = null,
+)
+
 data class TvBoxUiState(
     val screen: TvScreen = TvScreen.Home,
+    val settingsReturnScreen: TvScreen = TvScreen.Home,
     val apiLines: List<ApiLine> = emptyList(),
     val selectedApiLineId: String = "",
+    val homeSourcePicker: HomeSourcePickerState? = null,
     val categories: List<Category> = emptyList(),
     val homeFeedMode: HomeFeedMode = HomeFeedMode.DoubanHot,
     val selectedParentCategoryId: Int? = null,
     val selectedCategoryId: Int? = null,
+    val homeCatalogFilters: HomeCatalogFilters = HomeCatalogFilters(),
+    val homeCatalogFacets: HomeCatalogFacets = HomeCatalogFacets(),
     val movies: List<Movie> = emptyList(),
     val doubanHotMovies: List<DoubanHotItem> = emptyList(),
     val doubanHotFallbackActive: Boolean = false,
@@ -130,6 +175,7 @@ data class TvBoxUiState(
     val homeLoading: Boolean = false,
     val loadingMore: Boolean = false,
     val homeError: String? = null,
+    val homeLoadMoreFailed: Boolean = false,
     val historyItems: List<WatchHistoryItem> = emptyList(),
     val searchQuery: String = "",
     val searchResults: List<Movie> = emptyList(),
@@ -137,7 +183,9 @@ data class TvBoxUiState(
     val searchError: String? = null,
     val searchCompletedSources: Int = 0,
     val searchTotalSources: Int = 0,
+    val searchFailedSources: Int = 0,
     val detailMovie: Movie? = null,
+    val historyResume: HistoryResumeState? = null,
     val detailLoading: Boolean = false,
     val detailError: String? = null,
     val detailCompletedSources: Int = 0,
@@ -149,13 +197,14 @@ data class TvBoxUiState(
     val playerEpisodeIndex: Int = 0,
     val playerStartPositionMs: Long = 0L,
     val playerCanSkipIntro: Boolean = false,
-    val phoneSearchDialogVisible: Boolean = false,
+    val phoneSearchSessionMode: PhoneSearchMode? = null,
     val phoneSearchUrl: String? = null,
     val phoneSearchError: String? = null,
     val phoneSearchCompletedNonce: Int = 0,
     val playerSpeed: Float = 1f,
     val playerPlayWhenReady: Boolean = true,
-    val liveChannels: List<LiveChannel> = emptyList(),
+    val liveCatalog: LiveChannelCatalog = LiveChannelCatalog(),
+    val liveSourceId: String? = null,
     val liveChannelIndex: Int = 0,
     val liveLineIndex: Int = 0,
     /** 本轮自动换线的起点：失败后从这里往后绕一圈，回到起点就停。 */
@@ -173,11 +222,13 @@ data class TvBoxUiState(
     val platformLiveCategories: List<PlatformLiveCategory> = emptyList(),
     val platformLiveSelectedCategory: PlatformLiveCategory? = null,
     val platformLiveRooms: List<PlatformLiveRoom> = emptyList(),
+    val platformLiveRoomQuery: String = "",
     val platformLiveRoomIndex: Int = 0,
     val platformLiveRoomPage: Int = 1,
     val platformLiveRoomPageCount: Int = 1,
     val platformLiveLoading: Boolean = false,
     val platformLiveLoadingMore: Boolean = false,
+    val platformLiveLoadMoreFailed: Boolean = false,
     val platformLiveResolving: Boolean = false,
     val platformLiveError: String? = null,
     val platformLiveStream: ResolvedPlatformLiveStream? = null,
@@ -221,6 +272,8 @@ data class TvBoxUiState(
     val updateExportMessage: String? = null,
     val updateError: String? = null,
     val appSettings: AppSettings = AppSettings(),
+    val tvSourceEditor: TvSourceEditorState? = null,
+    val appSettingsLoaded: Boolean = false,
     val playbackHealth: PlaybackHealthSnapshot = PlaybackHealthSnapshot(),
     val aiQuery: String = "",
     val aiTitle: String = "推荐",
@@ -242,8 +295,11 @@ data class TvBoxUiState(
     val videoApiConfigServerError: String? = null,
     val videoApiConfigSavedMessage: String? = null,
 ) {
+    val liveChannels: List<LiveChannel>
+        get() = liveCatalog.channelsFor(liveSourceId)
+
     val canLoadMore: Boolean
-        get() = page < pageCount && !homeLoading && !loadingMore
+        get() = page < pageCount && homeError == null && !homeLoading && !loadingMore
 
     val isShowingDoubanHot: Boolean
         get() = homeFeedMode == HomeFeedMode.DoubanHot && !doubanHotFallbackActive
@@ -253,6 +309,37 @@ data class TvBoxUiState(
 
     val selectedApiLine: ApiLine?
         get() = apiLines.firstOrNull { it.id == selectedApiLineId }
+
+    val visiblePlatformLiveRooms: List<PlatformLiveRoom>
+        get() = if (platformLiveRoomQuery.isBlank()) platformLiveRooms else platformLiveRooms.filter { room ->
+            room.anchor.contains(platformLiveRoomQuery, ignoreCase = true) ||
+                room.title.contains(platformLiveRoomQuery, ignoreCase = true)
+        }
+
+    val preferredHomeApiLine: ApiLine?
+        get() = apiLines.firstOrNull { it.id == appSettings.homeApiLineId }
+
+    internal val aiConfigured: Boolean
+        get() = appSettings.userAiRequestConfigOrNull() != null
+
+    internal val aiInputEnabled: Boolean
+        get() = appSettingsLoaded && aiConfigured && !aiLoading && !aiVoiceListening && aiResolvingKeyword == null
+
+    internal val phoneSearchMode: PhoneSearchMode?
+        get() = when (screen) {
+            TvScreen.Search -> PhoneSearchMode.Search
+            TvScreen.AiRecommend -> PhoneSearchMode.AiRecommend
+            else -> null
+        }
+
+    val phoneSearchDialogVisible: Boolean
+        get() = phoneSearchSessionMode != null && phoneSearchSessionMode == phoneSearchMode
+
+    internal val showCinemaNavigation: Boolean
+        get() = appSettings.theme == TvTheme.Cinema && when (screen) {
+            TvScreen.Live, TvScreen.Player, TvScreen.PlatformLive, TvScreen.ShortVideo -> false
+            else -> true
+        }
 }
 
 class TvBoxViewModel(
@@ -260,23 +347,37 @@ class TvBoxViewModel(
     private val doubanHotRepository: DoubanHotRepository = DefaultDoubanHotRepository(),
     private val liveRepository: LiveRepository = DefaultLiveRepository(),
     private val platformLiveRepository: PlatformLiveRepository = DefaultPlatformLiveRepository(),
-    private val aiRecommendationRepository: AiRecommendationRepository = DefaultAiRecommendationRepository(BuildConfig.AI_API_KEY),
+    private val aiRecommendationRepository: AiRecommendationRepository = DefaultAiRecommendationRepository(),
     private val appUpdateRepository: AppUpdateRepository = DefaultAppUpdateRepositoryPlaceholder(),
     private val appSettingsRepository: AppSettingsRepository = DefaultAppSettingsRepositoryPlaceholder(),
+    private val videoSourceCatalogRepository: VideoSourceCatalogRepository? = null,
     private val playbackHealthRepository: PlaybackHealthRepository = DefaultPlaybackHealthRepositoryPlaceholder(),
     private val historyRepository: HistoryRepository,
     private val platformLiveFavoritesRepository: PlatformLiveFavoritesRepository,
     private val liveLineMemoryRepository: LiveLineMemoryRepository = InMemoryLiveLineMemoryRepository(),
-) : ViewModel() {
+    private val platformLiveServiceUrl: String = BuildConfig.PLATFORM_LIVE_SERVICE_URL,
+    private val localTvFileReader: suspend (String) -> Pair<String, List<LiveChannel>> = {
+        error("当前设备无法读取文件路径。")
+    },
+    private val phoneSearchHostProvider: () -> String = ::phoneFormLocalAddress,
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+) : ViewModel(scope) {
     private val _state = MutableStateFlow(TvBoxUiState())
     val state: StateFlow<TvBoxUiState> = _state.asStateFlow()
 
     private var homeJob: Job? = null
+    private var homeSourceProbeJob: Job? = null
+    private var videoSourceSyncJob: Job? = null
+    private var videoSourceSettingsLoaded = false
+    private var pendingDefaultVideoSources: List<ApiLine>? = null
     private var doubanHotResolveJob: Job? = null
     private var searchJob: Job? = null
     private var detailJob: Job? = null
     private var historyResumeJob: Job? = null
+    private var retryDetailRequest: (() -> Unit)? = null
     private var liveJob: Job? = null
+    private var tvSourcePreviewJob: Job? = null
+    private var activeTvSourceForm: PhoneFormServer? = null
     private var platformLiveJob: Job? = null
     private var platformLiveResolveJob: Job? = null
     private var platformLiveRecoveryCount = 0
@@ -295,9 +396,9 @@ class TvBoxViewModel(
     private var updateDownloadJob: Job? = null
     private var updateInstallStateJob: Job? = null
     private var settingsWriteJob: Job? = null
-    private var aiConfigServer: AiConfigServer? = null
+    private var activeAiConfigServer: PhoneFormServer? = null
     private var aiPromptsServer: AiPromptsConfigServer? = null
-    private var videoApiConfigServer: VideoApiConfigServer? = null
+    private var activeVideoConfigServer: PhoneFormServer? = null
     private var phoneSearchServer: PhoneSearchServer? = null
     private var phoneSearchStartJob: Job? = null
     private var phoneSearchGeneration = 0L
@@ -316,32 +417,92 @@ class TvBoxViewModel(
         viewModelScope.launch {
             val settings = runCatching { appSettingsRepository.getSettings() }
                 .getOrDefault(AppSettings())
+            videoSourceCatalogRepository?.loadCachedSources()?.let(repository::replaceDefaultApiLines)
             repository.updateCustomApiLines(settings.customVideoApiLines.toApiLines())
             val availableApiLines = repository.apiLines
             val selectedApiLineId = settings.homeApiLineId
                 .takeIf { apiLineId -> availableApiLines.any { it.id == apiLineId } }
-                ?: defaultApiLineId
-            val normalizedSettings = settings.copy(homeApiLineId = selectedApiLineId)
+                ?: availableApiLines.firstOrNull()?.id.orEmpty()
             val playbackHealth = runCatching { playbackHealthRepository.getSnapshot() }
                 .getOrDefault(PlaybackHealthSnapshot())
             _state.update {
                 it.copy(
                     apiLines = availableApiLines,
                     selectedApiLineId = selectedApiLineId,
-                    appSettings = normalizedSettings,
+                    appSettings = settings,
+                    appSettingsLoaded = true,
                     playbackHealth = playbackHealth,
                 )
             }
+            if (_state.value.screen == TvScreen.Live) loadLiveChannels()
             loadHistory()
-            refreshHome()
-            if (normalizedSettings.checkUpdatesOnStartup && BuildConfig.UPDATE_MANIFEST_URL.isNotBlank()) {
+            videoSourceSettingsLoaded = true
+            syncVideoSources()
+            if (settings.homeSourcePromptHandled) {
+                refreshHome()
+            } else {
+                _state.update { it.copy(homeSourcePicker = HomeSourcePickerState(onboarding = true)) }
+                startHomeSourceProbe()
+            }
+            if (settings.checkUpdatesOnStartup && BuildConfig.UPDATE_MANIFEST_URL.isNotBlank()) {
                 checkForAppUpdate()
             }
         }
     }
 
+    fun syncVideoSources() {
+        val catalog = videoSourceCatalogRepository ?: return
+        if (!videoSourceSettingsLoaded || videoSourceSyncJob?.isActive == true) return
+        videoSourceSyncJob = viewModelScope.launch {
+            try {
+                catalog.refreshSources()?.let { pendingDefaultVideoSources = it }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A network or verification failure leaves the active list intact.
+            }
+        }
+    }
+
+    // Apply only at navigation or refresh boundaries so a scan or playback keeps its source set.
+    private fun applyPendingVideoSources(): Boolean {
+        val pending = pendingDefaultVideoSources ?: return false
+        val state = _state.value
+        if (state.homeSourcePicker != null) return false
+        pendingDefaultVideoSources = null
+        repository.replaceDefaultApiLines(pending)
+        val lines = repository.apiLines
+        if (lines == state.apiLines) return false
+        val active = lines.firstOrNull { it.id == state.selectedApiLineId }
+            ?: lines.firstOrNull { it.id == state.appSettings.homeApiLineId }
+            ?: lines.firstOrNull()
+        val homeChanged = active != state.selectedApiLine
+        if (homeChanged) homeJob?.cancel()
+        _state.update {
+            if (homeChanged) {
+                it.copy(
+                    apiLines = lines,
+                    selectedApiLineId = active?.id.orEmpty(),
+                    selectedParentCategoryId = null,
+                    selectedCategoryId = null,
+                    homeCatalogFilters = HomeCatalogFilters(),
+                    homeCatalogFacets = HomeCatalogFacets(),
+                    categories = emptyList(),
+                    movies = emptyList(),
+                    doubanHotMovies = emptyList(),
+                    page = 1,
+                    pageCount = 1,
+                    total = 0,
+                    homeError = null,
+                    homeNotice = null,
+                )
+            } else it.copy(apiLines = lines)
+        }
+        return homeChanged
+    }
+
     fun refreshHome(forceRefresh: Boolean = false) {
-        loadCategoriesOnly()
+        if (_state.value.screen == TvScreen.Home) applyPendingVideoSources()
         _state.update { state ->
             if (state.homeFeedMode == HomeFeedMode.DoubanHot) {
                 state.copy(doubanHotFallbackActive = false, homeNotice = null)
@@ -360,6 +521,8 @@ class TvBoxViewModel(
                 homeFeedMode = HomeFeedMode.DoubanHot,
                 selectedParentCategoryId = null,
                 selectedCategoryId = null,
+                homeCatalogFilters = HomeCatalogFilters(),
+                homeCatalogFacets = HomeCatalogFacets(),
                 movies = emptyList(),
                 doubanHotMovies = emptyList(),
                 doubanHotFallbackActive = false,
@@ -374,12 +537,14 @@ class TvBoxViewModel(
 
     fun selectParentCategory(parentCategoryId: Int) {
         val current = _state.value
-        if (current.selectedParentCategoryId == parentCategoryId && current.selectedCategoryId == null) return
+        if (current.selectedParentCategoryId == parentCategoryId && current.homeFeedMode == HomeFeedMode.Catalog) return
         _state.update {
             it.copy(
                 homeFeedMode = HomeFeedMode.Catalog,
                 selectedParentCategoryId = parentCategoryId,
                 selectedCategoryId = null,
+                homeCatalogFilters = HomeCatalogFilters(),
+                homeCatalogFacets = HomeCatalogFacets(),
                 movies = emptyList(),
                 doubanHotFallbackActive = false,
                 homeNotice = null,
@@ -391,7 +556,7 @@ class TvBoxViewModel(
         loadHomePage(reset = true)
     }
 
-    fun selectChildCategory(categoryId: Int) {
+    fun selectChildCategory(categoryId: Int?) {
         val current = _state.value
         if (current.selectedCategoryId == categoryId) return
         val parentCategoryId = current.categories
@@ -404,6 +569,8 @@ class TvBoxViewModel(
                 homeFeedMode = HomeFeedMode.Catalog,
                 selectedParentCategoryId = parentCategoryId,
                 selectedCategoryId = categoryId,
+                homeCatalogFilters = if (parentCategoryId == current.selectedParentCategoryId) it.homeCatalogFilters else HomeCatalogFilters(),
+                homeCatalogFacets = if (parentCategoryId == current.selectedParentCategoryId) it.homeCatalogFacets else HomeCatalogFacets(),
                 movies = emptyList(),
                 doubanHotFallbackActive = false,
                 homeNotice = null,
@@ -415,21 +582,96 @@ class TvBoxViewModel(
         loadHomePage(reset = true)
     }
 
+    fun selectHomeCatalogFilters(filters: HomeCatalogFilters) {
+        val current = _state.value
+        if (current.homeFeedMode != HomeFeedMode.Catalog || current.selectedParentCategoryId == null ||
+            current.homeCatalogFilters == filters
+        ) return
+        val options = current.homeCatalogFacets
+        if ((filters.area != null && options.areas.none { it.value == filters.area }) ||
+            (filters.year != null && filters.year !in options.years) ||
+            (filters.genre != null && filters.genre !in options.genres)
+        ) return
+        _state.update { it.copy(homeCatalogFilters = filters) }
+        loadHomePage(reset = true)
+    }
+
     fun selectApiLine(apiLineId: String) {
         updateHomeApiLine(apiLineId)
     }
 
-    fun updateHomeApiLine(apiLineId: String) {
-        if (_state.value.apiLines.none { it.id == apiLineId }) return
-        if (_state.value.selectedApiLineId == apiLineId) return
-        val settings = _state.value.appSettings.copy(homeApiLineId = apiLineId)
-        saveSettings(settings)
+    fun openHomeSourcePicker() {
+        if (_state.value.homeSourcePicker != null) return
+        if (applyPendingVideoSources()) refreshHome()
+        _state.update { it.copy(homeSourcePicker = HomeSourcePickerState(onboarding = false)) }
+    }
+
+    fun startHomeSourceProbe() {
+        val picker = _state.value.homeSourcePicker ?: return
+        if (picker.testing) return
+        val lines = _state.value.apiLines.distinctBy { it.id }
+        _state.update {
+            it.copy(homeSourcePicker = picker.copy(testing = true, tested = false, probes = emptyMap()))
+        }
+        homeSourceProbeJob = viewModelScope.launch {
+            repository.probeHomeSources(lines).collect { result ->
+                currentCoroutineContext().ensureActive()
+                _state.update { state ->
+                    val active = state.homeSourcePicker ?: return@update state
+                    state.copy(homeSourcePicker = active.copy(probes = active.probes + (result.apiLineId to result)))
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            _state.update { state ->
+                state.copy(homeSourcePicker = state.homeSourcePicker?.copy(testing = false, tested = true))
+            }
+        }
+    }
+
+    fun dismissHomeSourcePicker() = finishHomeSourcePicker(null)
+
+    fun selectHomeSource(apiLineId: String) {
+        val current = _state.value
+        if (current.homeSourcePicker?.testing != false || current.apiLines.none { it.id == apiLineId }) return
+        finishHomeSourcePicker(apiLineId)
+    }
+
+    private fun finishHomeSourcePicker(apiLineId: String?) {
+        val picker = _state.value.homeSourcePicker ?: return
+        homeSourceProbeJob?.cancel()
+        val current = _state.value
+        val nextSettings = current.appSettings.copy(
+            homeSourcePromptHandled = current.appSettings.homeSourcePromptHandled || picker.onboarding,
+            homeApiLineId = apiLineId ?: current.appSettings.homeApiLineId,
+        )
+        if (nextSettings != current.appSettings) saveSettings(nextSettings)
+        _state.update { it.copy(homeSourcePicker = null, appSettings = nextSettings) }
+        if (apiLineId != null) {
+            updateHomeApiLine(
+                apiLineId,
+                forceRefresh = picker.onboarding || apiLineId != current.appSettings.homeApiLineId,
+            )
+        } else if (picker.onboarding) {
+            refreshHome()
+        }
+    }
+
+    fun updateHomeApiLine(apiLineId: String, forceRefresh: Boolean = false) {
+        val current = _state.value
+        if (current.apiLines.none { it.id == apiLineId }) return
+        if (!forceRefresh && current.appSettings.homeApiLineId == apiLineId && current.selectedApiLineId == apiLineId &&
+            current.homeError == null
+        ) return
+        val settings = current.appSettings.copy(homeApiLineId = apiLineId)
+        if (settings != current.appSettings) saveSettings(settings)
         _state.update {
             it.copy(
                 appSettings = settings,
                 selectedApiLineId = apiLineId,
                 selectedParentCategoryId = null,
                 selectedCategoryId = null,
+                homeCatalogFilters = HomeCatalogFilters(),
+                homeCatalogFacets = HomeCatalogFacets(),
                 categories = emptyList(),
                 movies = emptyList(),
                 doubanHotMovies = emptyList(),
@@ -447,7 +689,7 @@ class TvBoxViewModel(
     fun loadNextPage() {
         val current = _state.value
         if (!current.canLoadMore) return
-        loadHomePage(reset = false, forceRefresh = current.homeNotice != null)
+        loadHomePage(reset = false, forceRefresh = current.homeLoadMoreFailed || current.homeNotice != null)
     }
 
     fun openHome() {
@@ -459,6 +701,7 @@ class TvBoxViewModel(
                 platformLiveStream = null,
             )
         }
+        if (applyPendingVideoSources()) refreshHome()
     }
 
     fun openSearch() {
@@ -486,12 +729,14 @@ class TvBoxViewModel(
                 platformLiveStream = null,
             )
         }
-        if (BuildConfig.PLATFORM_LIVE_SERVICE_URL.isBlank()) {
+        if (platformLiveServiceUrl.isBlank()) {
             _state.update {
                 it.copy(platformLiveError = "测试服务未配置，请使用 TVBOX_PLATFORM_LIVE_SERVICE_URL 构建 APK")
             }
         } else if (_state.value.platformLiveSites.isEmpty()) {
             loadPlatformLiveSites()
+        } else {
+            returnToPlatformLiveBrowse()
         }
     }
 
@@ -770,7 +1015,15 @@ class TvBoxViewModel(
     }
 
     fun openSettings() {
-        _state.update { it.copy(screen = TvScreen.Settings, updateError = null) }
+        openSettings(returnTo = TvScreen.Home)
+    }
+
+    fun openAiSettings() {
+        if (_state.value.screen == TvScreen.AiRecommend) openSettings(returnTo = TvScreen.AiRecommend)
+    }
+
+    private fun openSettings(returnTo: TvScreen) {
+        _state.update { it.copy(screen = TvScreen.Settings, settingsReturnScreen = returnTo, updateError = null) }
         refreshPlaybackHealth()
     }
 
@@ -778,12 +1031,271 @@ class TvBoxViewModel(
         loadLiveChannels()
     }
 
+    fun openTvSourceManager() {
+        val current = _state.value
+        if (!current.appSettingsLoaded) return
+        if (current.screen == TvScreen.Live) {
+            liveJob?.cancel()
+            openSettings(returnTo = TvScreen.Live)
+        }
+        if (_state.value.screen == TvScreen.Settings) {
+            _state.update { it.copy(tvSourceEditor = TvSourceEditorState()) }
+        }
+    }
+
+    fun setDefaultTvSources(enabled: Boolean) {
+        if (!_state.value.appSettingsLoaded) return
+        updateTvSourceSettings(_state.value.appSettings.tvSources.copy(useDefaultSources = enabled))
+    }
+
+    fun openTvSubscription() {
+        closeTvSourceQr()
+        updateTvSourceEditor {
+            it.copy(inputMode = TvSourceInputMode.Subscription, pickerRequested = false, pathPermissionRequired = false, error = null)
+        }
+    }
+
+    fun openTvLocalImport() {
+        closeTvSourceQr()
+        updateTvSourceEditor {
+            it.copy(inputMode = TvSourceInputMode.LocalFile, pickerRequested = true, pathPermissionRequired = false, error = null)
+        }
+    }
+
+    fun onTvLocalPickerOpened() {
+        updateTvSourceEditor { it.copy(pickerRequested = false) }
+    }
+
+    fun updateTvLocalFilePath(path: String) {
+        updateTvSourceEditor { it.copy(filePath = path.take(2048), pathPermissionRequired = false, error = null) }
+    }
+
+    fun previewTvLocalFilePath() {
+        val editor = _state.value.tvSourceEditor ?: return
+        if (editor.inputMode != TvSourceInputMode.LocalFile) return
+        val path = normalizeLocalTvSourcePath(editor.filePath)
+        if (path == null) {
+            reportTvSourceError(LOCAL_TV_SOURCE_PATH_HINT)
+            return
+        }
+        previewLocalTvSource { localTvFileReader(path) }
+    }
+
+    fun updateTvSubscriptionAddress(address: String) {
+        updateTvSourceEditor { it.copy(address = address.take(2048), error = null) }
+    }
+
+    fun previewTvSubscription() {
+        val editor = _state.value.tvSourceEditor ?: return
+        if (editor.inputMode != TvSourceInputMode.Subscription) return
+        val url = normalizeTvSubscriptionUrl(editor.address)
+        if (url == null) {
+            reportTvSourceError("请输入有效的 HTTP(S) 订阅地址。")
+            return
+        }
+        loadTvSourcePreview {
+            TvSourceImportPreview(
+                name = java.net.URI(url).host ?: "在线订阅",
+                subscriptionUrl = url,
+                channels = liveRepository.getSubscription(url),
+            )
+        }
+    }
+
+    fun previewLocalTvSource(read: suspend () -> Pair<String, List<LiveChannel>>) {
+        if (_state.value.tvSourceEditor?.inputMode != TvSourceInputMode.LocalFile) return
+        closeTvSourceQr()
+        loadTvSourcePreview {
+            val (name, channels) = read()
+            TvSourceImportPreview(name, subscriptionUrl = null, channels)
+        }
+    }
+
+    private fun loadTvSourcePreview(read: suspend () -> TvSourceImportPreview) {
+        tvSourcePreviewJob?.cancel()
+        updateTvSourceEditor { it.copy(loading = true, error = null, preview = null, pathPermissionRequired = false) }
+        tvSourcePreviewJob = viewModelScope.launch {
+            try {
+                val preview = read()
+                currentCoroutineContext().ensureActive()
+                updateTvSourceEditor { it.copy(loading = false, preview = preview) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                reportTvSourceError(
+                    if (error is SecurityException) "无法读取文件，请通过系统文件选择器重新选择。"
+                    else error.userMessage(),
+                    pathPermissionRequired = error is LocalTvPathPermissionRequired,
+                )
+            }
+        }
+    }
+
+    fun reportTvSourceError(message: String, pathPermissionRequired: Boolean = false) {
+        updateTvSourceEditor { it.copy(loading = false, error = message, pathPermissionRequired = pathPermissionRequired) }
+    }
+
+    fun toggleTvSourceGroup(group: String) {
+        updateTvSourceEditor { editor ->
+            val preview = editor.preview ?: return@updateTvSourceEditor editor
+            val selected = preview.selectedGroups
+            val groups = if (group in selected) selected - group else selected + group
+            editor.copy(preview = preview.copy(selectedGroups = groups))
+        }
+    }
+
+    fun saveTvSource() {
+        val preview = _state.value.tvSourceEditor?.preview ?: return
+        val selectedChannels = preview.channels.filter { it.groupName in preview.selectedGroups }
+        if (selectedChannels.isEmpty()) return
+        val current = _state.value.appSettings.tvSources
+        val existing = preview.subscriptionUrl?.let { url -> current.customSources.firstOrNull { it.subscriptionUrl == url } }
+        val source = CustomTvSource(
+            id = existing?.id ?: UUID.randomUUID().toString(),
+            name = existing?.name ?: preview.name,
+            subscriptionUrl = preview.subscriptionUrl,
+            selectedGroups = preview.selectedGroups,
+            channelCount = selectedChannels.size,
+            localChannels = if (preview.subscriptionUrl == null) selectedChannels else emptyList(),
+        )
+        val sources = if (existing == null) current.customSources + source
+        else current.customSources.map { if (it.id == existing.id) source else it }
+        updateTvSourceSettings(current.copy(customSources = sources))
+        updateTvSourceEditor { TvSourceEditorState() }
+    }
+
+    fun removeTvSource(sourceId: String) {
+        val current = _state.value.appSettings.tvSources
+        updateTvSourceSettings(current.copy(customSources = current.customSources.filterNot { it.id == sourceId }))
+    }
+
+    private fun updateTvSourceSettings(sources: TvSourceSettings) {
+        val current = _state.value
+        if (current.appSettings.tvSources == sources) return
+        liveJob?.cancel()
+        val settings = current.appSettings.copy(tvSources = sources)
+        _state.update {
+            it.copy(
+                appSettings = settings,
+                liveCatalog = LiveChannelCatalog(),
+                liveSourceId = null,
+                liveChannelIndex = 0,
+                liveLineIndex = 0,
+                liveLoading = false,
+                liveError = null,
+            )
+        }
+        saveSettings(settings)
+        if (_state.value.screen == TvScreen.Live) loadLiveChannels()
+    }
+
+    fun openTvSourceQr() {
+        val current = _state.value
+        val editor = current.tvSourceEditor ?: return
+        val mode = editor.inputMode ?: return
+        if (current.screen != TvScreen.Settings || editor.loading) return
+        closeTvSourceQr()
+        updateTvSourceEditor { it.copy(qrVisible = true) }
+        lateinit var form: PhoneFormServer
+        form = tvSourcePhoneForm(
+            scope = viewModelScope,
+            onSubmit = { value ->
+                withContext(Dispatchers.Main.immediate) {
+                    val state = _state.value
+                    if (activeTvSourceForm !== form || !form.isSessionActive || state.screen != TvScreen.Settings ||
+                        state.tvSourceEditor?.inputMode != mode
+                    ) {
+                        PhoneFormSubmission.Inactive("电视已离开扫码页面，请重新扫码。")
+                    } else {
+                        activeTvSourceForm = null
+                        closeTvSourceQr()
+                        when (mode) {
+                            TvSourceInputMode.LocalFile -> {
+                                updateTvLocalFilePath(value)
+                                previewTvLocalFilePath()
+                            }
+                            TvSourceInputMode.Subscription -> {
+                                updateTvSubscriptionAddress(value)
+                                previewTvSubscription()
+                            }
+                        }
+                        PhoneFormSubmission.Accepted
+                    }
+                }
+            },
+            localFile = mode == TvSourceInputMode.LocalFile,
+            onExpired = {
+                withContext(Dispatchers.Main.immediate) {
+                    if (activeTvSourceForm === form) {
+                        activeTvSourceForm = null
+                        updateTvSourceEditor { it.copy(qrUrl = null, qrError = "二维码已过期，请重新生成。") }
+                    }
+                }
+            },
+        )
+        activeTvSourceForm = form
+        viewModelScope.launch {
+            try {
+                val url = withContext(Dispatchers.IO) { form.start() }
+                if (activeTvSourceForm === form) updateTvSourceEditor { it.copy(qrUrl = url) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (activeTvSourceForm === form) {
+                    updateTvSourceEditor { it.copy(qrError = "无法生成二维码。请确认设备已联网，手机已连接同一网络的 WIFI。") }
+                }
+            }
+        }
+    }
+
+    fun closeTvSourceQr() {
+        activeTvSourceForm?.stop()
+        activeTvSourceForm = null
+        updateTvSourceEditor { it.copy(qrVisible = false, qrUrl = null, qrError = null) }
+    }
+
+    fun backTvSourceEditor() {
+        val current = _state.value
+        val editor = current.tvSourceEditor ?: return
+        if (editor.qrVisible) {
+            closeTvSourceQr()
+            return
+        }
+        tvSourcePreviewJob?.cancel()
+        when {
+            editor.preview != null || editor.loading ->
+                updateTvSourceEditor { it.copy(preview = null, loading = false, error = null, pathPermissionRequired = false) }
+            editor.inputMode != null -> updateTvSourceEditor {
+                it.copy(inputMode = null, error = null, pickerRequested = false, pathPermissionRequired = false)
+            }
+            else -> {
+                dismissTvSourceEditor()
+                if (current.settingsReturnScreen == TvScreen.Live) {
+                    _state.update { it.copy(settingsReturnScreen = TvScreen.Home) }
+                    openLive()
+                }
+            }
+        }
+    }
+
+    fun dismissTvSourceEditor() {
+        tvSourcePreviewJob?.cancel()
+        closeTvSourceQr()
+        _state.update { it.copy(tvSourceEditor = null) }
+    }
+
+    private fun updateTvSourceEditor(transform: (TvSourceEditorState) -> TvSourceEditorState) {
+        _state.update { state -> state.copy(tvSourceEditor = state.tvSourceEditor?.let(transform)) }
+    }
+
     fun refreshPlatformLive() {
-        when (_state.value.platformLiveDestination) {
+        val current = _state.value
+        when (current.platformLiveDestination) {
             PlatformLiveDestination.Sites -> loadPlatformLiveSites()
             PlatformLiveDestination.Favorites -> loadPlatformLiveFavorites()
-            PlatformLiveDestination.ParentCategories -> _state.value.platformLiveSelectedSite?.let(::loadPlatformLiveCategories)
-            PlatformLiveDestination.Categories -> _state.value.platformLiveSelectedSite?.let(::loadPlatformLiveCategories)
+            PlatformLiveDestination.ParentCategories, PlatformLiveDestination.Categories -> {
+                current.platformLiveSelectedSite?.let(::loadPlatformLiveCategories)
+            }
             PlatformLiveDestination.Rooms -> _state.value.platformLiveSelectedCategory?.let {
                 loadPlatformLiveRooms(it, reset = true)
             }
@@ -1002,38 +1514,71 @@ class TvBoxViewModel(
 
     fun updateAiProvider(providerId: String) {
         val provider = AiProviders.find(providerId)
-        val settings = _state.value.appSettings.copy(
-            aiProviderId = provider.id,
-            aiModelName = provider.defaultModel,
-        )
-        saveSettings(settings)
-        _state.update { it.copy(appSettings = settings, aiError = null) }
-    }
-
-    fun updateAiModelName(modelName: String) {
-        val settings = _state.value.appSettings.copy(aiModelName = modelName)
-        saveSettings(settings)
-        _state.update { it.copy(appSettings = settings, aiError = null) }
-    }
-
-    fun updateAiApiKey(apiKey: String) {
-        val settings = _state.value.appSettings.copy(aiApiKey = apiKey)
+        val current = _state.value.appSettings
+        if (current.aiProviderId == provider.id) return
+        closeAiConfigDialog()
+        val settings = current.copy(aiProviderId = provider.id)
         saveSettings(settings)
         _state.update { it.copy(appSettings = settings, aiError = null) }
     }
 
     fun openAiConfigDialog() {
         closeAiConfigDialog(stopOnly = true)
-        val current = _state.value
-        val provider = AiProviders.find(current.appSettings.aiProviderId)
-        val modelName = current.appSettings.aiModelName.ifBlank { provider.defaultModel }
-        val server = AiConfigServer(viewModelScope) { submittedModelName, submittedApiKey ->
-            applyAiConfigFromPhone(
-                modelName = submittedModelName,
-                apiKey = submittedApiKey,
+        val current = _state.value.appSettings
+        val provider = AiProviders.find(current.aiProviderId)
+        lateinit var server: PhoneFormServer
+        suspend fun acceptConfig(update: (AppSettings) -> AppSettings): PhoneFormSubmission =
+            withContext(Dispatchers.Main.immediate) {
+                val state = _state.value
+                if (activeAiConfigServer !== server || !server.isSessionActive ||
+                    state.screen != TvScreen.Settings || AiProviders.find(state.appSettings.aiProviderId) != provider
+                ) {
+                    PhoneFormSubmission.Inactive("电视已离开此配置会话，请重新扫码。")
+                } else {
+                    val settings = update(state.appSettings)
+                    saveSettings(settings)
+                    _state.update {
+                        it.copy(
+                            appSettings = settings,
+                            aiError = null,
+                            aiConfigServerUrl = null,
+                            aiConfigServerError = null,
+                            aiConfigSavedMessage = "大模型配置已保存。",
+                        )
+                    }
+                    PhoneFormSubmission.Accepted
+                }
+            }
+        val onExpired: suspend () -> Unit = {
+            withContext(Dispatchers.Main.immediate) {
+                if (activeAiConfigServer === server && _state.value.aiConfigSavedMessage == null) {
+                    _state.update {
+                        it.copy(aiConfigServerUrl = null, aiConfigServerError = "二维码已过期，请重新生成。")
+                    }
+                }
+            }
+        }
+        server = if (provider.isCustom) {
+            customAiConfigServer(
+                scope = viewModelScope,
+                saved = current.customAiConfig,
+                onSubmit = { config -> acceptConfig { it.copy(customAiConfig = config) } },
+                onExpired = onExpired,
+            )
+        } else {
+            aiConfigServer(
+                scope = viewModelScope,
+                provider = provider,
+                modelName = current.aiModelConfigs[provider.id]?.modelId.orEmpty().ifBlank { provider.defaultModel },
+                onSubmit = { model, apiKey ->
+                    acceptConfig {
+                        it.copy(aiModelConfigs = it.aiModelConfigs + (provider.id to AiModelConfig(model, apiKey)))
+                    }
+                },
+                onExpired = onExpired,
             )
         }
-        aiConfigServer = server
+        activeAiConfigServer = server
         _state.update {
             it.copy(
                 aiConfigDialogVisible = true,
@@ -1043,24 +1588,19 @@ class TvBoxViewModel(
             )
         }
         viewModelScope.launch {
-            runCatching {
-                server.start(
-                    provider = provider,
-                    modelName = modelName,
-                )
-            }.onSuccess { session ->
-                _state.update {
-                    it.copy(
-                        aiConfigServerUrl = session.url,
-                        aiConfigServerError = null,
-                    )
+            runCatching { withContext(Dispatchers.IO) { server.start() } }.onSuccess { url ->
+                if (activeAiConfigServer === server && server.isSessionActive) {
+                    _state.update {
+                        if (it.aiConfigSavedMessage != null) it
+                        else it.copy(aiConfigServerUrl = url, aiConfigServerError = null)
+                    }
                 }
             }.onFailure { error ->
-                _state.update {
-                    it.copy(
-                        aiConfigServerUrl = null,
-                        aiConfigServerError = "启动手机配置服务失败：${error.userMessage()}",
-                    )
+                if (error is CancellationException) throw error
+                if (activeAiConfigServer === server) {
+                    _state.update {
+                        it.copy(aiConfigServerUrl = null, aiConfigServerError = "启动配置服务失败：${error.userMessage()}")
+                    }
                 }
             }
         }
@@ -1119,13 +1659,33 @@ class TvBoxViewModel(
 
     fun openVideoApiConfigDialog() {
         closeVideoApiConfigDialog(stopOnly = true)
-        val server = VideoApiConfigServer(viewModelScope) { submittedLineName, submittedApiUrl ->
-            applyCustomVideoApiFromPhone(
-                lineName = submittedLineName,
-                apiUrl = submittedApiUrl,
-            )
-        }
-        videoApiConfigServer = server
+        lateinit var server: PhoneFormServer
+        server = videoApiConfigServer(
+            scope = viewModelScope,
+            onSubmit = { submittedName, submittedUrl ->
+                withContext(Dispatchers.Main.immediate) {
+                    if (activeVideoConfigServer !== server || !server.isSessionActive ||
+                        _state.value.screen != TvScreen.Settings
+                    ) {
+                        PhoneFormSubmission.Inactive("电视已离开此配置会话，请重新扫码。")
+                    } else {
+                        applyCustomVideoApiFromPhone(submittedName, submittedUrl)?.let {
+                            PhoneFormSubmission.Invalid(it)
+                        } ?: PhoneFormSubmission.Accepted
+                    }
+                }
+            },
+            onExpired = {
+                withContext(Dispatchers.Main.immediate) {
+                    if (activeVideoConfigServer === server && _state.value.videoApiConfigSavedMessage == null) {
+                        _state.update {
+                            it.copy(videoApiConfigServerUrl = null, videoApiConfigServerError = "二维码已过期，请重新生成。")
+                        }
+                    }
+                }
+            },
+        )
+        activeVideoConfigServer = server
         _state.update {
             it.copy(
                 videoApiConfigDialogVisible = true,
@@ -1135,21 +1695,21 @@ class TvBoxViewModel(
             )
         }
         viewModelScope.launch {
-            runCatching { server.start() }
-                .onSuccess { session ->
-                    _state.update {
-                        it.copy(
-                            videoApiConfigServerUrl = session.url,
-                            videoApiConfigServerError = null,
-                        )
+            runCatching { withContext(Dispatchers.IO) { server.start() } }
+                .onSuccess { url ->
+                    if (activeVideoConfigServer === server && server.isSessionActive) {
+                        _state.update {
+                            if (it.videoApiConfigSavedMessage != null) it
+                            else it.copy(videoApiConfigServerUrl = url, videoApiConfigServerError = null)
+                        }
                     }
                 }
                 .onFailure { error ->
-                    _state.update {
-                        it.copy(
-                            videoApiConfigServerUrl = null,
-                            videoApiConfigServerError = "启动视频接口配置服务失败：${error.userMessage()}",
-                        )
+                    if (error is CancellationException) throw error
+                    if (activeVideoConfigServer === server) {
+                        _state.update {
+                            it.copy(videoApiConfigServerUrl = null, videoApiConfigServerError = "启动配置服务失败：${error.userMessage()}")
+                        }
                     }
                 }
         }
@@ -1160,8 +1720,8 @@ class TvBoxViewModel(
     }
 
     private fun closeAiConfigDialog(stopOnly: Boolean) {
-        aiConfigServer?.stop()
-        aiConfigServer = null
+        activeAiConfigServer?.stop()
+        activeAiConfigServer = null
         if (!stopOnly) {
             _state.update {
                 it.copy(
@@ -1175,8 +1735,8 @@ class TvBoxViewModel(
     }
 
     private fun closeVideoApiConfigDialog(stopOnly: Boolean) {
-        videoApiConfigServer?.stop()
-        videoApiConfigServer = null
+        activeVideoConfigServer?.stop()
+        activeVideoConfigServer = null
         if (!stopOnly) {
             _state.update {
                 it.copy(
@@ -1186,21 +1746,6 @@ class TvBoxViewModel(
                     videoApiConfigSavedMessage = null,
                 )
             }
-        }
-    }
-
-    private fun applyAiConfigFromPhone(modelName: String, apiKey: String) {
-        val settings = _state.value.appSettings.copy(
-            aiModelName = modelName.trim(),
-            aiApiKey = apiKey.trim(),
-        )
-        saveSettings(settings)
-        _state.update {
-            it.copy(
-                appSettings = settings,
-                aiConfigServerError = null,
-                aiConfigSavedMessage = "已收到手机配置，模型和 API Key 已保存。",
-            )
         }
     }
 
@@ -1234,12 +1779,15 @@ class TvBoxViewModel(
                 appSettings = settings,
                 selectedParentCategoryId = null,
                 selectedCategoryId = null,
+                homeCatalogFilters = HomeCatalogFilters(),
+                homeCatalogFacets = HomeCatalogFacets(),
                 categories = emptyList(),
                 movies = emptyList(),
                 page = 1,
                 pageCount = 1,
                 total = 0,
                 homeError = null,
+                videoApiConfigServerUrl = null,
                 videoApiConfigServerError = null,
                 videoApiConfigSavedMessage = "已添加视频接口：${customLine.name}",
             )
@@ -1253,34 +1801,53 @@ class TvBoxViewModel(
     }
 
     fun openPhoneSearchDialog() {
+        val current = _state.value
+        val mode = current.phoneSearchMode ?: return
+        if (mode == PhoneSearchMode.AiRecommend && !current.aiInputEnabled) return
         closePhoneSearchDialog()
-        if (_state.value.screen != TvScreen.Search) return
         val generation = phoneSearchGeneration
-        _state.update { it.copy(phoneSearchDialogVisible = true) }
+        val callbackDispatcher = viewModelScope.coroutineContext[ContinuationInterceptor] ?: Dispatchers.Main.immediate
+        _state.update { it.copy(phoneSearchSessionMode = mode) }
         val server = PhoneSearchServer(viewModelScope,
             onSubmit = { query ->
-                withContext(Dispatchers.Main.immediate) {
-                    if (generation != phoneSearchGeneration || !_state.value.phoneSearchDialogVisible ||
-                        _state.value.screen != TvScreen.Search || phoneSearchServer?.isSessionActive != true)
+                withContext(callbackDispatcher) {
+                    val state = _state.value
+                    if (generation != phoneSearchGeneration || !state.phoneSearchDialogVisible ||
+                        state.phoneSearchSessionMode != mode || phoneSearchServer?.isSessionActive != true ||
+                        (mode == PhoneSearchMode.AiRecommend && !state.aiInputEnabled)
+                    ) {
                         "扫码窗口已关闭或过期，请重新扫码。"
-                    else { updateSearchQuery(query); submitSearch(); null }
+                    } else {
+                        when (mode) {
+                            PhoneSearchMode.Search -> {
+                                updateSearchQuery(query)
+                                submitSearch()
+                            }
+                            PhoneSearchMode.AiRecommend -> submitAiRecommendation(query)
+                        }
+                        null
+                    }
                 }
             },
             onDelivered = {
-                withContext(Dispatchers.Main.immediate) {
+                withContext(callbackDispatcher) {
                     if (generation == phoneSearchGeneration) {
-                        _state.update { it.copy(phoneSearchCompletedNonce = it.phoneSearchCompletedNonce + 1) }
+                        if (mode == PhoneSearchMode.Search) {
+                            _state.update { it.copy(phoneSearchCompletedNonce = it.phoneSearchCompletedNonce + 1) }
+                        }
                         closePhoneSearchDialog()
                     }
                 }
             },
             onExpired = {
-                withContext(Dispatchers.Main.immediate) {
+                withContext(callbackDispatcher) {
                     if (generation == phoneSearchGeneration) _state.update {
                         it.copy(phoneSearchUrl = null, phoneSearchError = "二维码已过期，请重新生成。")
                     }
                 }
             },
+            hostProvider = phoneSearchHostProvider,
+            mode = mode,
         )
         phoneSearchServer = server
         phoneSearchStartJob = viewModelScope.launch {
@@ -1304,7 +1871,11 @@ class TvBoxViewModel(
         phoneSearchStartJob = null
         phoneSearchServer?.stop()
         phoneSearchServer = null
-        _state.update { it.copy(phoneSearchDialogVisible = false, phoneSearchUrl = null, phoneSearchError = null) }
+        _state.update { it.copy(phoneSearchSessionMode = null, phoneSearchUrl = null, phoneSearchError = null) }
+    }
+
+    internal fun closePhoneSearchDialogFor(mode: PhoneSearchMode) {
+        if (_state.value.phoneSearchSessionMode == mode) closePhoneSearchDialog()
     }
 
     fun updateAiQuery(query: String) {
@@ -1348,6 +1919,7 @@ class TvBoxViewModel(
     }
 
     private fun submitAiRecommendationInternal(query: String, refreshBatch: Boolean) {
+        val config = _state.value.appSettings.userAiRequestConfigOrNull() ?: return
         val trimmedQuery = query.trim()
         if (trimmedQuery.isBlank()) {
             _state.update { it.copy(aiVoiceListening = false, aiResults = emptyList(), aiError = "请输入找片需求") }
@@ -1375,7 +1947,7 @@ class TvBoxViewModel(
             runCatching {
                 val recommendations = aiRecommendationRepository.getRecommendations(
                     query = requestQuery,
-                    userConfig = _state.value.appSettings.userAiRequestConfigOrNull(),
+                    userConfig = config,
                 )
                 recommendations.title to recommendations.items.map { AiRecommendationUiItem(recommendation = it) }
             }.onSuccess { (title, items) ->
@@ -1476,7 +2048,11 @@ class TvBoxViewModel(
         }
     }
 
-    fun submitSearch() {
+    fun submitSearch() = search(retryUnavailableSources = false)
+
+    fun retrySearch() = search(retryUnavailableSources = true)
+
+    private fun search(retryUnavailableSources: Boolean) {
         val query = _state.value.searchQuery.trim()
         if (query.isBlank()) {
             _state.update { it.copy(searchResults = emptyList(), searchError = "请输入搜索关键词") }
@@ -1491,26 +2067,30 @@ class TvBoxViewModel(
                     searchResults = emptyList(),
                     searchCompletedSources = 0,
                     searchTotalSources = 0,
+                    searchFailedSources = 0,
                 )
             }
             try {
                 repository.searchProgressively(
-                    apiLineId = _state.value.selectedApiLineId,
+                    apiLineId = _state.value.let { it.preferredHomeApiLine?.id ?: it.selectedApiLineId },
                     page = 1,
                     keyword = query,
+                    retryUnavailableSources = retryUnavailableSources,
                 ).collect { update ->
+                    val finished = update.completedSources == update.totalSources
+                    val failedSources = update.completedSources - update.successfulSources
                     _state.update {
                         it.copy(
-                            searchLoading = update.completedSources < update.totalSources,
+                            searchLoading = !finished,
                             searchResults = update.movies,
                             searchCompletedSources = update.completedSources,
                             searchTotalSources = update.totalSources,
-                            searchError = if (
-                                update.completedSources == update.totalSources && update.movies.isEmpty()
-                            ) {
-                                "没有找到相关影片"
-                            } else {
-                                null
+                            searchFailedSources = failedSources,
+                            searchError = when {
+                                !finished || update.movies.isNotEmpty() -> null
+                                update.successfulSources == 0 -> "暂时无法连接视频源，请重试"
+                                failedSources > 0 -> "可用视频源未找到相关影片，部分视频源请求失败"
+                                else -> "没有找到相关影片"
                             },
                         )
                     }
@@ -1528,6 +2108,7 @@ class TvBoxViewModel(
     fun openDetail(movieId: Int, apiLineId: String = _state.value.selectedApiLineId) {
         historyResumeJob?.cancel()
         detailJob?.cancel()
+        retryDetailRequest = { openDetail(movieId, apiLineId) }
         val current = _state.value
         val returnScreen = when (current.screen) {
             TvScreen.AiRecommend -> TvScreen.AiRecommend
@@ -1541,6 +2122,7 @@ class TvBoxViewModel(
                 screen = TvScreen.Detail,
                 detailReturnScreen = returnScreen,
                 detailMovie = null,
+                historyResume = null,
                 detailLoading = true,
                 detailError = null,
                 detailCompletedSources = 0,
@@ -1556,33 +2138,25 @@ class TvBoxViewModel(
             var receivedPrimary = false
             try {
                 repository.getDetailProgressively(apiLineId = apiLineId, id = movieId).collect { update ->
-                    receivedPrimary = true
-                    _state.update { state ->
-                        val sourceIndex = if (state.detailMovie == null) {
-                            resolveBestPlaybackSourceIndex(
-                                state = state,
-                                movie = update.movie,
-                                requestedSourceIndex = update.movie.preferredSourceIndex(),
-                                episodeIndex = 0,
+                    currentCoroutineContext().ensureActive()
+                    if (receivedPrimary) {
+                        _state.update { it.appendDetailSources(update) }
+                    } else {
+                        _state.update { state ->
+                            val sourceIndex = resolveBestPlaybackSourceIndex(
+                                state, update.movie, update.movie.preferredSourceIndex(), episodeIndex = 0,
                             )
-                        } else {
-                            state.selectedSourceIndex.coerceIn(
-                                0,
-                                update.movie.playSources.lastIndex.coerceAtLeast(0),
+                            state.copy(
+                                detailMovie = update.movie,
+                                detailLoading = false,
+                                detailError = null,
+                                detailCompletedSources = update.completedSources,
+                                detailTotalSources = update.totalSources,
+                                selectedSourceIndex = sourceIndex,
+                                playerSourceIndex = sourceIndex,
                             )
                         }
-                        state.copy(
-                            detailMovie = update.movie,
-                            detailLoading = false,
-                            detailError = null,
-                            detailCompletedSources = update.completedSources,
-                            detailTotalSources = update.totalSources,
-                            selectedSourceIndex = sourceIndex,
-                            selectedEpisodeIndex = 0,
-                            playerSourceIndex = sourceIndex,
-                            playerEpisodeIndex = 0,
-                            playerStartPositionMs = 0L,
-                        )
+                        receivedPrimary = true
                     }
                 }
                 if (!receivedPrimary) {
@@ -1593,8 +2167,10 @@ class TvBoxViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
+                currentCoroutineContext().ensureActive()
                 _state.update {
-                    it.copy(detailLoading = false, detailError = error.userMessage())
+                    if (receivedPrimary) it.copy(detailTotalSources = 0)
+                    else it.copy(detailLoading = false, detailError = error.userMessage())
                 }
             }
         }
@@ -1611,6 +2187,7 @@ class TvBoxViewModel(
     }
 
     fun openPlayer(sourceIndex: Int, episodeIndex: Int, startPositionMs: Long = 0L) {
+        stopHistoryRecovery()
         _state.update { state ->
             val movie = state.detailMovie
             val maxSourceIndex = (movie?.playSources?.lastIndex ?: 0).coerceAtLeast(0)
@@ -1667,58 +2244,106 @@ class TvBoxViewModel(
     fun resumeHistory(item: WatchHistoryItem, returnScreen: TvScreen = TvScreen.Home) {
         historyResumeJob?.cancel()
         detailJob?.cancel()
+        retryDetailRequest = { resumeHistory(item, returnScreen) }
         _state.update {
             it.copy(
                 screen = TvScreen.Detail,
                 detailReturnScreen = returnScreen,
                 detailMovie = null,
+                historyResume = HistoryResumeState(item),
                 detailLoading = true,
                 detailError = null,
+                detailCompletedSources = 0,
+                detailTotalSources = 0,
                 selectedSourceIndex = item.sourceIndex,
                 selectedEpisodeIndex = item.episodeIndex,
             )
         }
         historyResumeJob = viewModelScope.launch {
-            var opened = false
             try {
-                val movie = repository.getResumeDetail(item.apiLineId, item.movieId)
-                if (movie == null || movie.playSources.none { it.episodes.isNotEmpty() }) {
-                    _state.update { it.copy(detailLoading = false, detailError = "暂时无法获取播放地址，请稍后重试") }
-                    return@launch
-                }
-                val (sourceIndex, episodeIndex) = resolveHistoryPosition(movie, item)
-                _state.update {
-                    it.copy(
-                        detailMovie = movie, detailLoading = false, detailError = null,
-                        selectedSourceIndex = sourceIndex, selectedEpisodeIndex = episodeIndex,
-                        playerSourceIndex = sourceIndex, playerEpisodeIndex = episodeIndex,
-                        playerStartPositionMs = item.positionMs.coerceAtLeast(0L),
-                        playerCanSkipIntro = false,
-                        playerPlayWhenReady = true, screen = TvScreen.Player,
-                    )
-                }
-                opened = true
-                // Append alternatives without replacing the playing source or resetting its playlist.
-                repository.getDetailProgressively(item.apiLineId, item.movieId).collect { update ->
-                    _state.update { current ->
-                        val active = current.detailMovie
-                        if (active == null || active.id != movie.id || active.apiLineId != movie.apiLineId ||
-                            current.screen !in listOf(TvScreen.Player, TvScreen.Detail)) current
-                        else {
-                            val sources = (active.playSources + update.movie.playSources)
-                                .distinctBy { source -> source.episodes.map { it.url } }
-                            current.copy(detailMovie = active.copy(playSources = sources),
-                                detailCompletedSources = update.completedSources, detailTotalSources = update.totalSources)
-                        }
-                    }
+                repository.findResumeSources(item).collect { candidate ->
+                    currentCoroutineContext().ensureActive()
+                    _state.update { it.applyResumeCandidate(item, candidate) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Throwable) {
-                if (!opened) _state.update {
-                    it.copy(detailLoading = false, detailError = "续播加载失败，请稍后重试或从搜索重新打开影片")
-                }
+            } catch (_: Exception) {
+                // Finish this lookup just as when all candidate sources have failed.
             }
+            currentCoroutineContext().ensureActive()
+            _state.update { state ->
+                val resume = state.historyResume ?: return@update state
+                state.copy(
+                    historyResume = resume.copy(searching = false),
+                    detailLoading = false,
+                    detailError = if (state.detailMovie == null) "暂时无法找到这一集的播放地址，请重试" else null,
+                )
+            }
+        }
+    }
+
+    private fun stopHistoryRecovery() {
+        val resume = _state.value.historyResume ?: return
+        historyResumeJob?.cancel()
+        _state.update {
+            it.copy(historyResume = resume.copy(searching = false, recoveryEnabled = false, failurePositionMs = null))
+        }
+    }
+
+    internal fun reportHistoryPlaybackFailure(positionMs: Long, issueType: PlaybackIssueType?): Boolean {
+        val current = _state.value
+        val resume = current.historyResume ?: return false
+        if (!resume.recoveryEnabled || !current.appSettings.playbackAgentAutoSwitchEnabled ||
+            current.screen != TvScreen.Player
+        ) return false
+        val url = current.detailMovie?.playSources?.getOrNull(current.playerSourceIndex)
+            ?.episodes?.getOrNull(current.playerEpisodeIndex)?.url ?: return false
+        if (issueType != null) recordPlaybackIssue(current, issueType)
+        _state.update {
+            it.copy(historyResume = resume.copy(
+                failedUrls = resume.failedUrls + url,
+                failurePositionMs = positionMs.coerceAtLeast(0L),
+            ))
+        }
+        return true
+    }
+
+    internal fun recoverHistoryPlayback(): Boolean {
+        val current = _state.value
+        val resume = current.historyResume ?: return false
+        val position = resume.failurePositionMs ?: return false
+        if (current.screen != TvScreen.Player || !current.playerPlayWhenReady ||
+            !current.appSettings.playbackAgentAutoSwitchEnabled || !resume.recoveryEnabled
+        ) return false
+        val target = current.historyPlaybackTarget() ?: return false
+        _state.update {
+            it.copy(
+                historyResume = resume.copy(failurePositionMs = null),
+                selectedSourceIndex = target.first, playerSourceIndex = target.first,
+                selectedEpisodeIndex = target.second, playerEpisodeIndex = target.second,
+                playerStartPositionMs = position, playerCanSkipIntro = false,
+            )
+        }
+        return true
+    }
+
+    internal fun clearHistoryPlaybackFailure() {
+        _state.update { state ->
+            val resume = state.historyResume ?: return@update state
+            if (resume.failurePositionMs == null && resume.failedUrls.isEmpty()) return@update state
+            state.copy(historyResume = resume.copy(failurePositionMs = null, failedUrls = emptySet()))
+        }
+    }
+
+    internal fun retryHistoryPlayback() {
+        val current = _state.value
+        val resume = current.historyResume ?: return
+        val position = resume.failurePositionMs ?: return
+        if (current.screen == TvScreen.Player && !resume.searching) {
+            val latest = current.historyItems.firstOrNull {
+                it.apiLineId == resume.item.apiLineId && it.movieId == resume.item.movieId
+            } ?: resume.item
+            resumeHistory(latest.copy(positionMs = position), current.detailReturnScreen)
         }
     }
 
@@ -1730,6 +2355,7 @@ class TvBoxViewModel(
             ?.episodes
             .orEmpty()
         if (current.playerEpisodeIndex < episodes.lastIndex) {
+            stopHistoryRecovery()
             _state.update {
                 val nextEpisodeIndex = it.playerEpisodeIndex + 1
                 it.copy(
@@ -1745,6 +2371,7 @@ class TvBoxViewModel(
 
     fun playPreviousEpisode() {
         if (_state.value.playerEpisodeIndex > 0) {
+            stopHistoryRecovery()
             _state.update {
                 val previousEpisodeIndex = it.playerEpisodeIndex - 1
                 it.copy(
@@ -1913,7 +2540,7 @@ class TvBoxViewModel(
         return true
     }
 
-    fun selectPlatformLiveSite(site: PlatformLiveSite) {
+    private fun switchPlatformLiveSite(site: PlatformLiveSite) {
         _state.update {
             it.copy(
                 screen = TvScreen.PlatformLive,
@@ -1925,6 +2552,12 @@ class TvBoxViewModel(
                 platformLiveCategories = emptyList(),
                 platformLiveRooms = emptyList(),
                 platformLiveRoomIndex = 0,
+                platformLiveRoomQuery = "",
+                platformLiveRoomPage = 1,
+                platformLiveRoomPageCount = 1,
+                platformLiveLoading = platformLiveServiceUrl.isNotBlank(),
+                platformLiveLoadingMore = false,
+                platformLiveLoadMoreFailed = false,
                 platformLiveError = null,
                 platformLiveStream = null,
             )
@@ -2016,6 +2649,33 @@ class TvBoxViewModel(
         }
     }
 
+    fun selectPlatformLiveSite(site: PlatformLiveSite) {
+        val current = _state.value
+        if (current.platformLiveSelectedSite?.id == site.id) {
+            when {
+                current.platformLiveDestination == PlatformLiveDestination.Favorites -> returnToPlatformLiveBrowse()
+                current.platformLiveError == null -> Unit
+                else -> refreshPlatformLive()
+            }
+        } else {
+            switchPlatformLiveSite(site)
+        }
+    }
+
+    fun returnToPlatformLiveBrowse() {
+        val current = _state.value
+        val previousSite = current.platformLiveSites.firstOrNull { it.id == current.platformLiveSelectedSite?.id }
+        val previousCategory = current.platformLiveSelectedCategory?.takeIf {
+            previousSite != null && it in current.platformLiveCategories
+        }
+        val site = previousSite ?: current.platformLiveSites.firstOrNull()
+        when {
+            previousCategory != null -> selectPlatformLiveCategory(previousCategory)
+            site != null -> switchPlatformLiveSite(site)
+            else -> openPlatformLive()
+        }
+    }
+
     fun openPlatformLiveFavorites() {
         platformLiveJob?.cancel()
         _state.update {
@@ -2023,8 +2683,10 @@ class TvBoxViewModel(
                 screen = TvScreen.PlatformLive,
                 platformLiveDestination = PlatformLiveDestination.Favorites,
                 platformLiveRooms = it.platformLiveFavorites,
+                platformLiveRoomQuery = "",
                 platformLiveRoomIndex = 0,
                 platformLiveLoading = false,
+                platformLiveLoadingMore = false,
                 platformLiveError = null,
                 platformLiveStream = null,
             )
@@ -2058,7 +2720,11 @@ class TvBoxViewModel(
     }
 
     fun selectPlatformLiveParentCategory(parentCategory: PlatformLiveParentCategory) {
-        val hasCategories = _state.value.platformLiveCategories.any { it.parentId == parentCategory.id }
+        val current = _state.value
+        if (current.platformLiveSelectedParentCategory?.id == parentCategory.id &&
+            current.platformLiveDestination == PlatformLiveDestination.Rooms) return
+        val firstCategory = current.platformLiveCategories.firstOrNull { it.parentId == parentCategory.id }
+        platformLiveJob?.cancel()
         _state.update {
             it.copy(
                 screen = TvScreen.PlatformLive,
@@ -2067,10 +2733,15 @@ class TvBoxViewModel(
                 platformLiveSelectedCategory = null,
                 platformLiveRooms = emptyList(),
                 platformLiveRoomIndex = 0,
-                platformLiveError = if (hasCategories) null else "这个大分类暂时没有可用的二级分类",
+                platformLiveRoomQuery = "",
+                platformLiveLoading = false,
+                platformLiveLoadingMore = false,
+                platformLiveLoadMoreFailed = false,
+                platformLiveError = if (firstCategory == null) "这个大分类暂时没有可用的二级分类" else null,
                 platformLiveStream = null,
             )
         }
+        firstCategory?.let(::selectPlatformLiveCategory)
     }
 
     fun selectPlatformLiveCategory(category: PlatformLiveCategory) {
@@ -2080,10 +2751,14 @@ class TvBoxViewModel(
                 platformLiveDestination = PlatformLiveDestination.Rooms,
                 platformLiveSelectedCategory = category,
                 platformLiveRooms = emptyList(),
+                platformLiveRoomQuery = "",
                 platformLiveRoomIndex = 0,
                 platformLiveRoomPage = 1,
                 platformLiveRoomPageCount = 1,
+                platformLiveLoading = platformLiveServiceUrl.isNotBlank(),
+                platformLiveLoadingMore = false,
                 platformLiveError = null,
+                platformLiveLoadMoreFailed = false,
                 platformLiveStream = null,
             )
         }
@@ -2093,23 +2768,48 @@ class TvBoxViewModel(
     fun loadMorePlatformLiveRooms() {
         val state = _state.value
         val category = state.platformLiveSelectedCategory ?: return
-        if (state.platformLiveLoading || state.platformLiveLoadingMore ||
+        if (state.screen != TvScreen.PlatformLive || state.platformLiveDestination != PlatformLiveDestination.Rooms ||
+            state.platformLiveLoading || state.platformLiveLoadingMore ||
             state.platformLiveRoomPage >= state.platformLiveRoomPageCount
         ) {
             return
         }
-        loadPlatformLiveRooms(category, reset = false)
+        val pages = if (state.platformLiveRoomQuery.isBlank()) 1 else PLATFORM_LIVE_SEARCH_PAGES_PER_BATCH
+        loadPlatformLiveRooms(category, reset = false, maxPages = pages)
+    }
+
+    fun searchPlatformLiveRooms(query: String) {
+        val state = _state.value
+        if (state.screen != TvScreen.PlatformLive || state.platformLiveDestination != PlatformLiveDestination.Rooms ||
+            state.platformLiveLoading
+        ) return
+        val normalized = query.trim()
+        if (normalized != state.platformLiveRoomQuery) {
+            if (state.platformLiveLoadingMore) platformLiveJob?.cancel()
+            _state.update {
+                it.copy(
+                    platformLiveRoomQuery = normalized,
+                    platformLiveLoadingMore = false,
+                    platformLiveLoadMoreFailed = false,
+                )
+            }
+        }
+        if (normalized.isNotBlank()) loadMorePlatformLiveRooms()
     }
 
     fun openPlatformLiveRoom(room: PlatformLiveRoom) {
-        val index = _state.value.platformLiveRooms.indexOfFirst { it.id == room.id }
+        val current = _state.value
+        val index = current.platformLiveRooms.indexOfFirst { it.id == room.id }
         if (index < 0) return
+        val stopSearch = current.platformLiveRoomQuery.isNotBlank() && current.platformLiveLoadingMore
+        if (stopSearch) platformLiveJob?.cancel()
         _state.update {
             it.copy(
                 screen = TvScreen.PlatformLive,
                 platformLiveDestination = PlatformLiveDestination.Player,
                 platformLivePlayerReturnDestination = it.platformLiveDestination,
                 platformLiveRoomIndex = index,
+                platformLiveLoadingMore = !stopSearch && it.platformLiveLoadingMore,
                 platformLiveError = null,
                 platformLiveStream = null,
             )
@@ -2118,29 +2818,24 @@ class TvBoxViewModel(
     }
 
     fun playNextPlatformLiveRoom() {
-        val state = _state.value
-        val rooms = state.platformLiveRooms
-        if (rooms.isEmpty()) return
-        _state.update {
-            it.copy(
-                platformLiveRoomIndex = (state.platformLiveRoomIndex + 1) % rooms.size,
-                platformLiveError = null,
-                platformLiveStream = null,
-            )
-        }
-        resolvePlatformLiveRoom()
+        movePlatformLiveRoom(1)
     }
 
     fun playPreviousPlatformLiveRoom() {
+        movePlatformLiveRoom(-1)
+    }
+
+    private fun movePlatformLiveRoom(offset: Int) {
         val state = _state.value
-        val rooms = state.platformLiveRooms
+        val rooms = state.visiblePlatformLiveRooms
         if (rooms.isEmpty()) return
-        val previousIndex = if (state.platformLiveRoomIndex <= 0) rooms.lastIndex else {
-            state.platformLiveRoomIndex - 1
-        }
+        val currentRoomId = state.platformLiveRooms.getOrNull(state.platformLiveRoomIndex)?.id
+        val index = rooms.indexOfFirst { it.id == currentRoomId }.coerceAtLeast(0)
+        val nextRoom = rooms[(index + offset + rooms.size) % rooms.size]
+        if (nextRoom.id == currentRoomId && state.platformLiveRoomQuery.isNotBlank()) return
         _state.update {
             it.copy(
-                platformLiveRoomIndex = previousIndex,
+                platformLiveRoomIndex = state.platformLiveRooms.indexOfFirst { room -> room.id == nextRoom.id },
                 platformLiveError = null,
                 platformLiveStream = null,
             )
@@ -2148,19 +2843,10 @@ class TvBoxViewModel(
         resolvePlatformLiveRoom()
     }
 
-    fun selectLiveChannel(index: Int) {
-        _state.update { state ->
-            val channels = state.liveChannels
-            if (channels.isEmpty()) return@update state
-            state.withLiveChannel(index)
-        }
-    }
-
-    fun selectLiveChannelNumber(number: Int): Boolean {
-        val index = number - 1
-        val channels = _state.value.liveChannels
-        if (index !in channels.indices) return false
-        selectLiveChannel(index)
+    fun selectLiveChannelNumber(number: Int, sourceId: String? = _state.value.liveSourceId): Boolean {
+        val index = _state.value.liveCatalog.channelsFor(sourceId).indexOfFirst { it.number == number }
+        if (index < 0) return false
+        _state.update { it.copy(liveSourceId = sourceId).withLiveChannel(index) }
         return true
     }
 
@@ -2227,6 +2913,7 @@ class TvBoxViewModel(
         val target = com.tvbox.app.domain.resolvePlaybackSourceSwitch(
             movie, current.playerSourceIndex, current.playerEpisodeIndex, index, positionMs, playWhenReady,
         ) ?: return false
+        if (index != current.playerSourceIndex) stopHistoryRecovery()
         _state.update {
             it.copy(
                 playerSourceIndex = target.sourceIndex,
@@ -2257,22 +2944,26 @@ class TvBoxViewModel(
         val episode = source.episodes.getOrNull(current.playerEpisodeIndex) ?: return
         if (episode.url.isBlank()) return
 
+        val history = current.historyResume?.item
         val item = WatchHistoryItem(
-            movieId = movie.id,
-            apiLineId = movie.apiLineId,
-            apiLineName = movie.apiLineName,
+            movieId = history?.movieId ?: movie.id,
+            apiLineId = history?.apiLineId ?: movie.apiLineId,
+            apiLineName = history?.apiLineName ?: movie.apiLineName,
             movieName = movie.name,
             posterUrl = movie.posterUrl,
             typeName = movie.typeName,
             remarks = movie.remarks,
             sourceIndex = current.playerSourceIndex,
-            sourceName = source.name,
+            sourceName = source.sourceName,
             episodeIndex = current.playerEpisodeIndex,
             episodeTitle = episode.title,
             episodeUrl = episode.url,
             positionMs = positionMs.coerceAtLeast(0L),
             durationMs = durationMs.coerceAtLeast(0L),
             updatedAtEpochMs = System.currentTimeMillis(),
+            playedApiLineId = source.lineId.ifBlank { movie.apiLineId },
+            playedMovieId = source.movieId ?: movie.id,
+            movieYear = movie.year.ifBlank { history?.movieYear.orEmpty() },
         )
         viewModelScope.launch {
             historyWriteMutex.withLock {
@@ -2288,8 +2979,8 @@ class TvBoxViewModel(
         when (_state.value.screen) {
             TvScreen.Home -> refreshHome(forceRefresh = true)
             TvScreen.History -> loadHistory()
-            TvScreen.Search -> submitSearch()
-            TvScreen.Detail -> _state.value.detailMovie?.let { openDetail(it.id) }
+            TvScreen.Search -> retrySearch()
+            TvScreen.Detail -> if (_state.value.detailError != null) retryDetailRequest?.invoke()
             TvScreen.Player -> Unit
             TvScreen.Live -> refreshLive()
             TvScreen.PlatformLive -> retryPlatformLiveChannel()
@@ -2301,8 +2992,13 @@ class TvBoxViewModel(
 
     fun goBack(): Boolean {
         val current = _state.value
-        return when (current.screen) {
+        if (current.phoneSearchDialogVisible) {
+            closePhoneSearchDialog()
+            return true
+        }
+        val handled = when (current.screen) {
             TvScreen.Player -> {
+                stopHistoryRecovery()
                 _state.update {
                     it.copy(
                         screen = TvScreen.Detail,
@@ -2315,6 +3011,7 @@ class TvBoxViewModel(
             TvScreen.Detail -> {
                 historyResumeJob?.cancel()
                 detailJob?.cancel()
+                retryDetailRequest = null
                 _state.update { it.copy(screen = it.detailReturnScreen) }
                 true
             }
@@ -2329,69 +3026,79 @@ class TvBoxViewModel(
                 }
                 true
             }
-            TvScreen.Search, TvScreen.History, TvScreen.Settings, TvScreen.AiRecommend -> {
+            TvScreen.Settings -> {
+                if (current.tvSourceEditor != null) backTvSourceEditor()
+                else _state.update { it.copy(screen = current.settingsReturnScreen, settingsReturnScreen = TvScreen.Home) }
+                true
+            }
+            TvScreen.Search, TvScreen.History, TvScreen.AiRecommend -> {
                 _state.update { it.copy(screen = TvScreen.Home) }
                 true
             }
             TvScreen.Live -> {
-                _state.update { it.copy(screen = TvScreen.Home) }
+                liveJob?.cancel()
+                _state.update { it.copy(screen = TvScreen.Home, liveLoading = false) }
                 true
             }
             TvScreen.PlatformLive -> {
                 when (current.platformLiveDestination) {
-                    PlatformLiveDestination.Player -> _state.update {
-                        it.copy(
-                            platformLiveDestination = it.platformLivePlayerReturnDestination,
-                            platformLiveResolving = false,
-                            platformLiveError = null,
-                            platformLiveStream = null,
-                        )
+                    PlatformLiveDestination.Player -> {
+                        platformLiveResolveJob?.cancel()
+                        _state.update {
+                            it.copy(
+                                platformLiveDestination = it.platformLivePlayerReturnDestination,
+                                platformLiveResolving = false,
+                                platformLiveError = null,
+                                platformLiveStream = null,
+                            )
+                        }
                     }
-                    PlatformLiveDestination.Rooms -> _state.update {
-                        it.copy(
-                            platformLiveDestination = PlatformLiveDestination.Categories,
-                            platformLiveSelectedCategory = null,
-                            platformLiveError = null,
-                        )
+                    PlatformLiveDestination.Favorites -> returnToPlatformLiveBrowse()
+                    else -> {
+                        platformLiveJob?.cancel()
+                        openHome()
                     }
-                    PlatformLiveDestination.Favorites -> _state.update {
-                        it.copy(
-                            platformLiveDestination = PlatformLiveDestination.Sites,
-                            platformLiveRooms = emptyList(),
-                            platformLiveError = null,
-                        )
-                    }
-                    PlatformLiveDestination.Categories -> _state.update {
-                        it.copy(
-                            platformLiveDestination = PlatformLiveDestination.ParentCategories,
-                            platformLiveSelectedCategory = null,
-                            platformLiveError = null,
-                        )
-                    }
-                    PlatformLiveDestination.ParentCategories -> _state.update {
-                        it.copy(
-                            platformLiveDestination = PlatformLiveDestination.Sites,
-                            platformLiveSelectedParentCategory = null,
-                            platformLiveError = null,
-                        )
-                    }
-                    PlatformLiveDestination.Sites -> _state.update { it.copy(screen = TvScreen.Home) }
                 }
                 true
             }
             TvScreen.Home -> false
         }
+        if (handled && _state.value.screen == TvScreen.Home && applyPendingVideoSources()) refreshHome()
+        return handled
     }
 
     private fun loadHomePage(reset: Boolean, forceRefresh: Boolean = false) {
-        if (_state.value.isShowingDoubanHot) {
-            loadDoubanHotPage(reset = reset, forceRefresh = forceRefresh)
-        } else {
-            launchCatalogHomePage(reset = reset)
+        homeJob?.cancel()
+        val current = _state.value
+        val nextPage = if (reset) 1 else current.page + 1
+        homeJob = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    homeLoading = reset,
+                    loadingMore = !reset,
+                    homeError = null,
+                    homeLoadMoreFailed = false,
+                    page = if (reset) 1 else it.page,
+                    pageCount = if (reset) 1 else it.pageCount,
+                    total = if (reset) 0 else it.total,
+                    homeNotice = if (reset) null else it.homeNotice,
+                    movies = if (reset) emptyList() else it.movies,
+                    doubanHotMovies = if (reset && current.isShowingDoubanHot) emptyList() else it.doubanHotMovies,
+                )
+            }
+            if (current.isShowingDoubanHot) {
+                loadDoubanHotPage(current, nextPage, reset, forceRefresh)
+            } else {
+                loadCatalogHomePage(current, nextPage, reset)
+            }
         }
     }
 
     fun syncPlayerEpisode(episodeIndex: Int) {
+        val current = _state.value
+        if (episodeIndex != current.playerEpisodeIndex &&
+            current.detailMovie?.playSources?.getOrNull(current.playerSourceIndex)?.episodes?.getOrNull(episodeIndex) != null
+        ) stopHistoryRecovery()
         _state.update { state ->
             val episodes = state.detailMovie
                 ?.playSources
@@ -2411,151 +3118,171 @@ class TvBoxViewModel(
         }
     }
 
-    private fun loadDoubanHotPage(reset: Boolean, forceRefresh: Boolean) {
-        homeJob?.cancel()
-        val current = _state.value
-        val nextPage = if (reset) 1 else current.page + 1
-        homeJob = viewModelScope.launch {
-            _state.update {
-                it.copy(
-                    homeLoading = reset,
-                    loadingMore = !reset,
-                    homeError = null,
-                    homeNotice = if (reset) null else it.homeNotice,
-                    movies = if (reset) emptyList() else it.movies,
-                    doubanHotMovies = if (reset) emptyList() else it.doubanHotMovies,
-                    doubanHotFallbackActive = false,
-                )
-            }
-            runCatching {
-                doubanHotRepository.getRecentHot(page = nextPage, forceRefresh = forceRefresh)
-            }.onSuccess { result ->
-                _state.update {
-                    it.copy(
-                        doubanHotMovies = if (reset) {
-                            result.items
-                        } else {
-                            (it.doubanHotMovies + result.items)
-                                .distinctBy { item -> item.doubanId.ifBlank { item.title } }
-                        },
-                        page = result.page,
-                        pageCount = result.pageCount,
-                        total = result.total,
-                        homeLoading = false,
-                        loadingMore = false,
-                        homeError = if (result.items.isEmpty() && reset) "当前没有热播内容" else null,
-                        homeNotice = null,
-                    )
-                }
-            }.onFailure { error ->
-                if (reset) {
-                    val fallbackNotice = "豆瓣热播暂时不可用，已显示当前线路最近更新"
-                    _state.update { it.copy(doubanHotFallbackActive = true, homeNotice = fallbackNotice) }
-                    launchCatalogHomePage(
-                        reset = true,
-                        fallbackNotice = fallbackNotice,
-                        cancelCurrent = false,
-                    )
-                } else {
-                    _state.update {
-                        it.copy(
-                            homeLoading = false,
-                            loadingMore = false,
-                            homeNotice = "热播加载失败，点击加载更多重试",
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private fun launchCatalogHomePage(
+    private suspend fun loadDoubanHotPage(
+        current: TvBoxUiState,
+        nextPage: Int,
         reset: Boolean,
-        fallbackNotice: String? = null,
-        cancelCurrent: Boolean = true,
-    ) {
-        if (cancelCurrent) homeJob?.cancel()
-        val current = _state.value
-        val nextPage = if (reset) 1 else current.page + 1
-        homeJob = viewModelScope.launch {
+        forceRefresh: Boolean,
+    ): Unit = coroutineScope {
+        val categoryRequest = if (reset) {
+            async { repository.getHomeCategoriesOrNull(current.selectedApiLineId) }
+        } else {
+            null
+        }
+        val result = try {
+            doubanHotRepository.getRecentHot(page = nextPage, forceRefresh = forceRefresh)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        val doubanUnavailable = result?.items.isNullOrEmpty()
+        val categories = if (doubanUnavailable) {
+            categoryRequest?.cancel()
+            null
+        } else {
+            categoryRequest?.await()
+        }
+        currentCoroutineContext().ensureActive()
+        if (reset && (doubanUnavailable || categories.isNullOrEmpty())) {
+            loadCatalogHomePage(
+                current = current,
+                nextPage = 1,
+                reset = true,
+                fromDouban = true,
+                doubanUnavailable = doubanUnavailable,
+            )
+        } else if (result == null) {
+            _state.update {
+                it.copy(loadingMore = false, homeLoadMoreFailed = true)
+            }
+        } else {
             _state.update {
                 it.copy(
-                    homeLoading = reset,
-                    loadingMore = !reset,
-                    homeError = null,
-                    homeNotice = fallbackNotice ?: if (reset) null else it.homeNotice,
-                    movies = if (reset) emptyList() else it.movies,
-                    doubanHotFallbackActive = fallbackNotice != null || it.doubanHotFallbackActive,
+                    categories = categories ?: it.categories,
+                    doubanHotMovies = if (reset) {
+                        result.items
+                    } else {
+                        (it.doubanHotMovies + result.items)
+                            .distinctBy { item -> item.doubanId.ifBlank { item.title } }
+                    },
+                    page = result.page,
+                    pageCount = result.pageCount,
+                    total = result.total,
+                    homeLoading = false,
+                    loadingMore = false,
+                    homeNotice = null,
                 )
-            }
-            runCatching {
-                val latest = _state.value
-                val selectedTypeId = latest.selectedCategoryId
-                val parentTypeIds = latest.childCategoryIdsForSelectedParent()
-                when {
-                    selectedTypeId != null -> repository.getMovies(
-                        apiLineId = latest.selectedApiLineId,
-                        page = nextPage,
-                        typeId = selectedTypeId,
-                    )
-                    parentTypeIds.isNotEmpty() -> repository.getMoviesByTypeIds(
-                        apiLineId = latest.selectedApiLineId,
-                        page = nextPage,
-                        typeIds = parentTypeIds,
-                    )
-                    latest.selectedParentCategoryId != null -> repository.getMovies(
-                        apiLineId = latest.selectedApiLineId,
-                        page = nextPage,
-                        typeId = latest.selectedParentCategoryId,
-                    )
-                    latest.isDefaultAllCategorySelection() -> repository.getMovies(
-                        apiLineId = latest.selectedApiLineId,
-                        page = nextPage,
-                        typeId = DEFAULT_ALL_CATEGORY_TYPE_ID,
-                    )
-                    else -> repository.getMovies(
-                        apiLineId = latest.selectedApiLineId,
-                        page = nextPage,
-                    )
-                }
-            }.onSuccess { result ->
-                _state.update {
-                    it.copy(
-                        categories = if (result.categories.isNotEmpty()) result.categories else it.categories,
-                        movies = if (reset) {
-                            result.movies
-                        } else {
-                            (it.movies + result.movies).distinctBy { movie -> "${movie.apiLineId}-${movie.id}" }
-                        },
-                        page = result.page,
-                        pageCount = result.pageCount,
-                        total = result.total,
-                        homeLoading = false,
-                        loadingMore = false,
-                        homeError = if (result.movies.isEmpty() && reset) "当前没有影片" else null,
-                    )
-                }
-            }.onFailure { error ->
-                _state.update {
-                    it.copy(
-                        homeLoading = false,
-                        loadingMore = false,
-                        homeError = error.userMessage(),
-                    )
-                }
-                if (_state.value.categories.isEmpty()) {
-                    loadCategoriesOnly()
-                }
             }
         }
     }
 
-    private fun loadCategoriesOnly() {
-        viewModelScope.launch {
-            runCatching { repository.getCategories(apiLineId = _state.value.selectedApiLineId) }
-                .onSuccess { categories ->
-                    _state.update { it.copy(categories = categories) }
-                }
+    private suspend fun loadCatalogHomePage(
+        current: TvBoxUiState,
+        nextPage: Int,
+        reset: Boolean,
+        fromDouban: Boolean = false,
+        doubanUnavailable: Boolean = false,
+    ) {
+        val result = try {
+            val selectedTypeId = current.selectedCategoryId
+            val parentTypeIds = current.childCategoryIdsForSelectedParent()
+            when {
+                current.homeCatalogFilters.isActive -> repository.getMoviesByTypeIds(
+                    apiLineId = current.selectedApiLineId,
+                    page = nextPage,
+                    typeIds = selectedTypeId?.let(::listOf) ?: parentTypeIds.ifEmpty {
+                        listOfNotNull(current.selectedParentCategoryId)
+                    },
+                    filters = current.homeCatalogFilters,
+                )
+                selectedTypeId != null -> repository.getMovies(
+                    apiLineId = current.selectedApiLineId,
+                    page = nextPage,
+                    typeId = selectedTypeId,
+                )
+                parentTypeIds.isNotEmpty() -> repository.getMoviesByTypeIds(
+                    apiLineId = current.selectedApiLineId,
+                    page = nextPage,
+                    typeIds = parentTypeIds,
+                )
+                current.selectedParentCategoryId != null -> repository.getMovies(
+                    apiLineId = current.selectedApiLineId,
+                    page = nextPage,
+                    typeId = current.selectedParentCategoryId,
+                )
+                reset -> repository.loadAvailableHomeCatalog(current.selectedApiLineId)
+                else -> repository.getHomeCatalogMovies(current.selectedApiLineId, nextPage)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            _state.update {
+                if (reset) it.copy(homeLoading = false, homeError = error.userMessage())
+                else it.copy(loadingMore = false, homeLoadMoreFailed = true)
+            }
+            return
+        }
+        currentCoroutineContext().ensureActive()
+        if (result == null) {
+            _state.update {
+                it.copy(
+                    homeLoading = false,
+                    loadingMore = false,
+                    doubanHotFallbackActive = fromDouban || it.doubanHotFallbackActive,
+                    homeError = "暂时无法从任何视频源加载影片，请重试",
+                )
+            }
+            return
+        }
+
+        val lineChanged = result.apiLine.id != current.selectedApiLineId
+        val categories = result.categories.ifEmpty {
+            val existing = if (lineChanged) emptyList() else current.categories
+            if (reset && existing.isEmpty()) {
+                repository.getHomeCategoriesOrNull(result.apiLine.id).orEmpty()
+            } else {
+                existing
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        val kind = categories.firstOrNull { it.id == current.selectedParentCategoryId }?.homeCatalogKind()
+        val facets = when {
+            lineChanged || kind == null -> HomeCatalogFacets()
+            current.homeCatalogFilters.isActive -> current.homeCatalogFacets
+            else -> current.homeCatalogFacets.observe(result.movies, kind, result.apiLine.homeFilterSupport())
+        }
+        val notice = when {
+            doubanUnavailable -> "豆瓣热播暂时不可用，已显示${result.apiLine.name}最近更新"
+            lineChanged -> "已切换到${result.apiLine.name}"
+            else -> null
+        }
+        _state.update {
+            it.copy(
+                selectedApiLineId = result.apiLine.id,
+                categories = categories,
+                homeCatalogFacets = facets,
+                homeCatalogFilters = if (lineChanged) HomeCatalogFilters() else it.homeCatalogFilters,
+                movies = if (reset) {
+                    result.movies
+                } else {
+                    (it.movies + result.movies).distinctBy { movie -> "${movie.apiLineId}-${movie.id}" }
+                },
+                page = result.page,
+                pageCount = result.pageCount,
+                total = result.total,
+                homeLoading = false,
+                loadingMore = false,
+                doubanHotFallbackActive = fromDouban || it.doubanHotFallbackActive,
+                homeNotice = if (reset) notice else it.homeNotice,
+                homeError = when {
+                    result.movies.isNotEmpty() || !reset -> null
+                    current.homeCatalogFilters.isActive -> "没有符合筛选条件的影片"
+                    else -> "当前没有影片"
+                },
+            )
         }
     }
 
@@ -2564,7 +3291,8 @@ class TvBoxViewModel(
         if (keyword.isBlank()) return null
         val normalizedKeyword = keyword.normalizeAiMatchText()
         val normalizedName = item.name.normalizeAiMatchText()
-        return searchPreferringSelectedLine(keyword, _state.value.selectedApiLineId) { movies ->
+        val preferredApiLineId = _state.value.let { it.preferredHomeApiLine?.id ?: it.selectedApiLineId }
+        return searchPreferringSelectedLine(keyword, preferredApiLineId) { movies ->
             movies.firstOrNull { movie ->
                 val candidate = movie.name.normalizeAiMatchText()
                 candidate == normalizedKeyword || candidate == normalizedName
@@ -2663,38 +3391,59 @@ class TvBoxViewModel(
     }
 
     private fun loadLiveChannels() {
+        val current = _state.value
+        if (current.screen != TvScreen.Live) return
         liveJob?.cancel()
+        _state.update { it.copy(liveLoading = true, liveError = null) }
+        if (!current.appSettingsLoaded) return
+        val sources = current.appSettings.tvSources
         liveJob = viewModelScope.launch {
-            _state.update {
-                it.copy(
-                    screen = TvScreen.Live,
-                    liveLoading = true,
-                    liveError = null,
-                )
+            try {
+                val catalog = liveRepository.getCatalog(sources)
+                currentCoroutineContext().ensureActive()
+                _state.update { state ->
+                    val previousChannel = state.liveChannels.getOrNull(state.liveChannelIndex)
+                    val previousLine = previousChannel?.lines?.getOrNull(state.liveLineIndex)?.url
+                    val sourceId = state.liveSourceId?.takeIf { catalog.channelsFor(it).isNotEmpty() }
+                    val channels = catalog.channelsFor(sourceId)
+                    val match = if (previousChannel == null) -1 else channels.indexOfFirst { channel ->
+                        channel.name == previousChannel.name && channel.groupName == previousChannel.groupName
+                    }
+                    val index = if (match >= 0) match
+                        else if (sourceId == state.liveSourceId) state.liveChannelIndex.coerceIn(0, channels.lastIndex.coerceAtLeast(0))
+                        else 0
+                    val baseState = state.copy(
+                        liveCatalog = catalog,
+                        liveSourceId = sourceId,
+                        liveLoading = false,
+                        liveError = null,
+                    )
+                    if (match >= 0) {
+                        val lineIdx = channels[match].lines.indexOfFirst { it.url == previousLine }.coerceAtLeast(0)
+                        baseState.copy(liveChannelIndex = match, liveLineIndex = lineIdx, liveLineStartIndex = lineIdx)
+                    } else {
+                        baseState.withLiveChannel(index)
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.update {
+                    it.copy(
+                        liveCatalog = LiveChannelCatalog(),
+                        liveSourceId = null,
+                        liveChannelIndex = 0,
+                        liveLineIndex = 0,
+                        liveLoading = false,
+                        liveError = error.userMessage(),
+                    )
+                }
             }
-            runCatching { liveRepository.getChannels() }
-                .onSuccess { channels ->
-                    _state.update {
-                        it.copy(
-                            liveChannels = channels,
-                            liveLoading = false,
-                            liveError = if (channels.isEmpty()) "没有可用直播频道" else null,
-                        ).withLiveChannel(it.liveChannelIndex)
-                    }
-                }
-                .onFailure { error ->
-                    _state.update {
-                        it.copy(
-                            liveLoading = false,
-                            liveError = error.userMessage(),
-                        )
-                    }
-                }
         }
     }
 
     private fun loadPlatformLiveSites() {
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = platformLiveServiceUrl
         if (serviceUrl.isBlank()) {
             _state.update {
                 it.copy(
@@ -2721,6 +3470,9 @@ class TvBoxViewModel(
             }
             runCatching { platformLiveRepository.getSites(serviceUrl) }
                 .onSuccess { sites ->
+                    currentCoroutineContext().ensureActive()
+                    if (_state.value.screen != TvScreen.PlatformLive ||
+                        _state.value.platformLiveDestination != PlatformLiveDestination.Sites) return@onSuccess
                     _state.update {
                         if (it.platformLiveDestination != PlatformLiveDestination.Sites) it else it.copy(
                             platformLiveSites = sites,
@@ -2728,6 +3480,7 @@ class TvBoxViewModel(
                             platformLiveError = if (sites.isEmpty()) "没有可用平台直播服务" else null,
                         )
                     }
+                    if (sites.isNotEmpty()) returnToPlatformLiveBrowse()
                 }
                 .onFailure { error ->
                     if (error is CancellationException) return@onFailure
@@ -2763,7 +3516,7 @@ class TvBoxViewModel(
     }
 
     private fun loadPlatformLiveCategories(site: PlatformLiveSite) {
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = platformLiveServiceUrl
         if (serviceUrl.isBlank()) return
         platformLiveJob?.cancel()
         platformLiveJob = viewModelScope.launch {
@@ -2774,6 +3527,10 @@ class TvBoxViewModel(
             }
             runCatching { platformLiveRepository.getCategoryTree(serviceUrl, site.id) }
                 .onSuccess { tree ->
+                    currentCoroutineContext().ensureActive()
+                    val current = _state.value
+                    if (current.screen != TvScreen.PlatformLive || current.platformLiveSelectedSite?.id != site.id ||
+                        current.platformLiveDestination == PlatformLiveDestination.Favorites) return@onSuccess
                     _state.update {
                         if (it.platformLiveSelectedSite?.id != site.id) it else {
                             it.copy(
@@ -2786,8 +3543,14 @@ class TvBoxViewModel(
                             )
                         }
                     }
+                    val group = tree.parentCategories.firstOrNull { parent ->
+                        tree.categories.any { it.parentId == parent.id }
+                    }
+                    group?.let(::selectPlatformLiveParentCategory)
                 }
                 .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    currentCoroutineContext().ensureActive()
                     _state.update {
                         if (it.platformLiveSelectedSite?.id != site.id) it else {
                             it.copy(platformLiveLoading = false, platformLiveError = error.userMessage())
@@ -2797,61 +3560,76 @@ class TvBoxViewModel(
         }
     }
 
-    private fun loadPlatformLiveRooms(category: PlatformLiveCategory, reset: Boolean) {
+    private fun loadPlatformLiveRooms(category: PlatformLiveCategory, reset: Boolean, maxPages: Int = 1) {
         val state = _state.value
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = platformLiveServiceUrl
         val site = state.platformLiveSelectedSite ?: return
         if (serviceUrl.isBlank()) return
-        val page = if (reset) 1 else state.platformLiveRoomPage + 1
+        val startPage = if (reset) 1 else state.platformLiveRoomPage + 1
+        fun TvBoxUiState.isCurrentCategory() = screen == TvScreen.PlatformLive &&
+            (platformLiveDestination == PlatformLiveDestination.Rooms ||
+                platformLiveDestination == PlatformLiveDestination.Player) &&
+            platformLiveSelectedSite?.id == site.id && platformLiveSelectedCategory?.id == category.id
+
         platformLiveJob?.cancel()
         platformLiveJob = viewModelScope.launch {
             _state.update {
-                if (it.platformLiveSelectedCategory?.id != category.id) it else {
-                    if (reset) {
-                        it.copy(platformLiveLoading = true, platformLiveLoadingMore = false, platformLiveError = null)
-                    } else {
-                        it.copy(platformLiveLoadingMore = true, platformLiveError = null)
-                    }
-                }
+                it.copy(
+                    platformLiveLoading = reset,
+                    platformLiveLoadingMore = !reset,
+                    platformLiveError = if (reset) null else it.platformLiveError,
+                    platformLiveLoadMoreFailed = false,
+                )
             }
-            runCatching { platformLiveRepository.getRooms(serviceUrl, site.id, category.id, page) }
-                .onSuccess { result ->
+            for (page in startPage until (startPage + maxPages)) {
+                val result = try {
+                    platformLiveRepository.getRooms(serviceUrl, site.id, category.id, page)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    currentCoroutineContext().ensureActive()
                     _state.update {
-                        if (it.platformLiveSelectedCategory?.id != category.id) it else {
-                            val rooms = if (reset) {
-                                result.rooms
-                            } else {
-                                (it.platformLiveRooms + result.rooms).distinctBy { room -> room.id }
-                            }
-                            val previousCount = it.platformLiveRooms.size
-                            it.copy(
-                                platformLiveRooms = rooms,
-                                // 加载更多后光标落在新加载的第一个房间（原来“加载更多”的位置），而不是跳回第一张卡片
-                                platformLiveRoomIndex = when {
-                                    reset -> it.platformLiveRoomIndex
-                                    rooms.size > previousCount -> previousCount
-                                    else -> rooms.lastIndex.coerceAtLeast(0)
-                                },
-                                platformLiveRoomPage = result.page,
-                                platformLiveRoomPageCount = result.pageCount,
+                        when {
+                            !it.isCurrentCategory() -> it
+                            reset -> it.copy(
                                 platformLiveLoading = false,
-                                platformLiveLoadingMore = false,
-                                platformLiveError = if (rooms.isEmpty()) "这个分类暂时没有正在直播的房间" else null,
-                            )
-                        }
-                    }
-                }
-                .onFailure { error ->
-                    _state.update {
-                        if (it.platformLiveSelectedCategory?.id != category.id) it else {
-                            it.copy(
-                                platformLiveLoading = false,
-                                platformLiveLoadingMore = false,
                                 platformLiveError = error.userMessage(),
                             )
+                            else -> it.copy(platformLiveLoadingMore = false, platformLiveLoadMoreFailed = true)
                         }
                     }
+                    return@launch
                 }
+                currentCoroutineContext().ensureActive()
+                if (!_state.value.isCurrentCategory()) return@launch
+                val hasNextPage = result.page == page && page < result.pageCount
+                val continueBatch = hasNextPage && page + 1 < startPage + maxPages &&
+                    _state.value.platformLiveDestination == PlatformLiveDestination.Rooms
+                _state.update {
+                    val previousCount = it.platformLiveRooms.size
+                    val rooms = if (reset) result.rooms else
+                        (it.platformLiveRooms + result.rooms).distinctBy(PlatformLiveRoom::id)
+                    it.copy(
+                        platformLiveRooms = rooms,
+                        // 加载更多后光标落在新加载的第一个房间（原来“加载更多”的位置），而不是跳回第一张卡片
+                        platformLiveRoomIndex = when {
+                            reset || it.platformLiveRoomQuery.isNotBlank() -> it.platformLiveRoomIndex
+                            rooms.size > previousCount -> previousCount
+                            else -> rooms.lastIndex.coerceAtLeast(0)
+                        },
+                        platformLiveRoomPage = maxOf(page, result.page),
+                        platformLiveRoomPageCount = result.pageCount,
+                        platformLiveLoading = false,
+                        platformLiveLoadingMore = continueBatch,
+                        platformLiveError = if (reset && rooms.isEmpty() && !hasNextPage) {
+                            "这个分类暂时没有正在直播的房间"
+                        } else {
+                            it.platformLiveError
+                        },
+                    )
+                }
+                if (!continueBatch) break
+            }
         }
     }
 
@@ -2860,7 +3638,7 @@ class TvBoxViewModel(
         candidateIndex: Int = 0,
         isRecovery: Boolean = false,
     ) {
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = platformLiveServiceUrl
         val state = _state.value
         val room = state.platformLiveRooms.getOrNull(state.platformLiveRoomIndex) ?: return
         if (serviceUrl.isBlank()) return
@@ -2881,6 +3659,7 @@ class TvBoxViewModel(
             }
             runCatching { platformLiveRepository.resolve(serviceUrl, room, forceRefresh) }
                 .onSuccess { stream ->
+                    currentCoroutineContext().ensureActive()
                     _state.update {
                         if (it.platformLiveDestination != PlatformLiveDestination.Player ||
                             it.platformLiveRooms.getOrNull(it.platformLiveRoomIndex)?.id != room.id
@@ -2897,6 +3676,8 @@ class TvBoxViewModel(
                     platformLiveRecoveryInProgress = false
                 }
                 .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    currentCoroutineContext().ensureActive()
                     _state.update {
                         if (it.platformLiveDestination != PlatformLiveDestination.Player ||
                             it.platformLiveRooms.getOrNull(it.platformLiveRoomIndex)?.id != room.id
@@ -2913,27 +3694,6 @@ class TvBoxViewModel(
                     platformLiveRecoveryInProgress = false
                 }
         }
-    }
-
-    private fun resolveHistoryPosition(movie: Movie, item: WatchHistoryItem): Pair<Int, Int> {
-        val sourceIndexByUrl = movie.playSources.indexOfFirst { source ->
-            source.episodes.any { episode -> episode.url == item.episodeUrl }
-        }
-        val sourceIndex = when {
-            sourceIndexByUrl >= 0 -> sourceIndexByUrl
-            item.sourceIndex in movie.playSources.indices -> item.sourceIndex
-            else -> movie.preferredSourceIndex()
-        }.coerceAtLeast(0)
-
-        val episodes = movie.playSources.getOrNull(sourceIndex)?.episodes.orEmpty()
-        val episodeIndexByUrl = episodes.indexOfFirst { it.url == item.episodeUrl }
-        val episodeIndex = when {
-            episodeIndexByUrl >= 0 -> episodeIndexByUrl
-            item.episodeIndex in episodes.indices -> item.episodeIndex
-            else -> 0
-        }.coerceAtLeast(0)
-
-        return sourceIndex to episodeIndex
     }
 
     private fun resolveBestPlaybackSourceIndex(
@@ -2959,14 +3719,68 @@ class TvBoxViewModel(
 
     override fun onCleared() {
         closePhoneSearchDialog()
-        aiConfigServer?.stop()
-        aiConfigServer = null
+        activeAiConfigServer?.stop()
+        activeAiConfigServer = null
         aiPromptsServer?.stop()
         aiPromptsServer = null
-        videoApiConfigServer?.stop()
-        videoApiConfigServer = null
+        activeVideoConfigServer?.stop()
+        activeVideoConfigServer = null
+        closeTvSourceQr()
         super.onCleared()
     }
+}
+
+internal fun TvBoxUiState.historyPlaybackTarget(): Pair<Int, Int>? {
+    val resume = historyResume ?: return null
+    return detailMovie?.playSources.orEmpty().withIndex().firstNotNullOfOrNull { (index, source) ->
+        val episodeIndex = source.resumeEpisodeIndex(resume.item)
+        if (index != playerSourceIndex && episodeIndex != null &&
+            source.episodes[episodeIndex].url !in resume.failedUrls
+        ) index to episodeIndex else null
+    }
+}
+
+private fun TvBoxUiState.applyResumeCandidate(item: WatchHistoryItem, candidate: Movie): TvBoxUiState {
+    val resume = historyResume ?: return this
+    if (!resume.recoveryEnabled || (screen != TvScreen.Detail && screen != TvScreen.Player)) return this
+    val active = detailMovie
+    val knownUrls = active?.playSources.orEmpty().mapNotNull { source ->
+        source.resumeEpisodeIndex(item)?.let { source.episodes[it].url }
+    }.toMutableSet()
+    val matches = candidate.playSources.filter { source ->
+        source.resumeEpisodeIndex(item)?.let { knownUrls.add(source.episodes[it].url) } == true
+    }
+    if (matches.isEmpty()) return this
+    if (active != null) return copy(detailMovie = active.copy(playSources = active.playSources + matches))
+
+    val episodeIndex = matches.first().resumeEpisodeIndex(item) ?: return this
+    return copy(
+        detailMovie = candidate.copy(playSources = matches),
+        detailLoading = false, detailError = null,
+        selectedSourceIndex = 0, playerSourceIndex = 0,
+        selectedEpisodeIndex = episodeIndex, playerEpisodeIndex = episodeIndex,
+        playerStartPositionMs = item.positionMs.coerceAtLeast(0L),
+        playerCanSkipIntro = false, playerPlayWhenReady = true,
+        screen = TvScreen.Player,
+    )
+}
+
+private fun TvBoxUiState.appendDetailSources(update: MovieDetailUpdate): TvBoxUiState {
+    val active = detailMovie ?: return this
+    if (active.id != update.movie.id || active.apiLineId != update.movie.apiLineId ||
+        (screen != TvScreen.Player && screen != TvScreen.Detail)
+    ) return this
+
+    // Keep every existing playlist at its original index so the player never reloads it.
+    val knownPlaylists = active.playSources.mapTo(mutableSetOf()) { source -> source.episodes.map { it.url } }
+    val newSources = update.movie.playSources.filter { source ->
+        knownPlaylists.add(source.episodes.map { it.url })
+    }
+    return copy(
+        detailMovie = if (newSources.isEmpty()) active else active.copy(playSources = active.playSources + newSources),
+        detailCompletedSources = update.completedSources,
+        detailTotalSources = update.totalSources,
+    )
 }
 
 private fun Throwable.userMessage(): String {
@@ -2980,10 +3794,6 @@ private fun TvBoxUiState.childCategoryIdsForSelectedParent(): List<Int> {
         .map { it.id }
 }
 
-private fun TvBoxUiState.isDefaultAllCategorySelection(): Boolean {
-    return selectedParentCategoryId == null && selectedCategoryId == null
-}
-
 private fun TvBoxUiState.playbackHealthKeyOrNull(): String? {
     val movie = detailMovie ?: return null
     val source = movie.playSources.getOrNull(playerSourceIndex) ?: return null
@@ -2992,17 +3802,6 @@ private fun TvBoxUiState.playbackHealthKeyOrNull(): String? {
         movieId = movie.id,
         episodeIndex = playerEpisodeIndex,
         source = source,
-    )
-}
-
-private fun AppSettings.userAiRequestConfigOrNull(): AiRequestConfig? {
-    val apiKey = aiApiKey.trim()
-    if (apiKey.isBlank()) return null
-    val provider = AiProviders.find(aiProviderId)
-    return AiRequestConfig(
-        chatCompletionsUrl = provider.chatCompletionsUrl,
-        model = aiModelName.trim().ifBlank { provider.defaultModel },
-        apiKey = apiKey,
     )
 }
 
@@ -3026,7 +3825,6 @@ private fun customVideoApiLineId(baseUrl: String): String {
     return "custom_" + Integer.toUnsignedString(baseUrl.lowercase().hashCode(), 36)
 }
 
-private const val DEFAULT_ALL_CATEGORY_TYPE_ID = 13
 private const val BILIBILI_SITE_ID = "bilibili"
 
 /** 点赞数 / 收藏数 ±1；“1.2万”这种已经取整的文字不改。 */
@@ -3034,6 +3832,7 @@ internal fun adjustCount(text: String, delta: Int): String =
     text.toIntOrNull()?.let { (it + delta).coerceAtLeast(0).toString() } ?: text
 private const val BILIBILI_POLL_INTERVAL_MS = 2_000L
 private const val BILIBILI_QR_MAX_ROUNDS = 5 // 二维码约 3 分钟过期，最多自动换 5 次
+private const val PLATFORM_LIVE_SEARCH_PAGES_PER_BATCH = 5
 private const val PLATFORM_LIVE_RETRY_PER_LINE = 2
 private const val PLATFORM_LIVE_SECOND_RETRY_DELAY_MS = 1_000L
 

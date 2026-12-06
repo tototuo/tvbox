@@ -41,6 +41,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tvbox.app.ui.components.ErrorState
@@ -57,8 +58,24 @@ fun AiRecommendScreen(
     actions: TvBoxViewModel,
     onStartVoiceInput: () -> Unit,
 ) {
+    if (!state.appSettingsLoaded || !state.aiConfigured) {
+        PageSurface { padding ->
+            if (state.appSettingsLoaded) {
+                AiSetupRequiredState(
+                    modifier = Modifier.padding(padding),
+                    onConfigure = actions::openAiSettings,
+                    onBack = actions::goBack,
+                )
+            } else {
+                LoadingState("正在读取大模型设置", Modifier.padding(padding))
+            }
+        }
+        return
+    }
+
     val findFocusRequester = remember { FocusRequester() }
-    val inputEnabled = !state.aiLoading && !state.aiVoiceListening && state.aiResolvingKeyword == null
+    val inputEnabled = state.aiInputEnabled
+    if (state.phoneSearchDialogVisible) PhoneSearchDialog(state, actions)
 
     LaunchedEffect(Unit) {
         runCatching { findFocusRequester.requestFocus() }
@@ -75,37 +92,38 @@ fun AiRecommendScreen(
                 style = MaterialTheme.typography.headlineLarge,
             )
             Spacer(modifier = Modifier.height(18.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = state.aiQuery,
-                    onValueChange = actions::updateAiQuery,
-                    modifier = Modifier.weight(1f),
-                    enabled = inputEnabled,
-                    singleLine = true,
-                    label = { Text("例如：悬疑电视剧推荐") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { actions.submitAiRecommendation() }),
-                )
-                AiActionButton(
-                    text = if (state.aiLoading) "找片中" else "找片",
-                    onClick = { actions.submitAiRecommendation() },
-                    modifier = Modifier.focusRequester(findFocusRequester),
-                    enabled = inputEnabled,
-                )
-                AiActionButton(
-                    text = "换一批",
-                    onClick = { actions.refreshAiRecommendationBatch() },
-                    enabled = inputEnabled && state.aiResults.isNotEmpty(),
-                )
-                AiActionButton(
-                    text = "返回",
-                    onClick = actions::goBack,
-                )
-            }
+            PhoneSearchInputRow(
+                onPhoneInput = actions::openPhoneSearchDialog,
+                fontScale = state.appSettings.fontScale.typographyScale,
+                phoneInputEnabled = inputEnabled,
+                showMenuKey = true,
+                input = {
+                    OutlinedTextField(
+                        value = state.aiQuery,
+                        onValueChange = actions::updateAiQuery,
+                        modifier = Modifier.weight(1f),
+                        enabled = inputEnabled,
+                        singleLine = true,
+                        label = { Text("例如：悬疑电视剧推荐", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { actions.submitAiRecommendation() }),
+                    )
+                },
+                actions = {
+                    AiActionButton(
+                        text = if (state.aiLoading) "找片中" else "找片",
+                        onClick = { actions.submitAiRecommendation() },
+                        modifier = Modifier.focusRequester(findFocusRequester),
+                        enabled = inputEnabled,
+                    )
+                    AiActionButton(
+                        text = "换一批",
+                        onClick = { actions.refreshAiRecommendationBatch() },
+                        enabled = inputEnabled && state.aiResults.isNotEmpty(),
+                    )
+                    AiActionButton(text = "返回", onClick = actions::goBack)
+                },
+            )
             Spacer(modifier = Modifier.height(12.dp))
             AiQuickPromptRow(
                 prompts = state.appSettings.aiQuickPrompts,
@@ -167,6 +185,35 @@ fun AiRecommendScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiSetupRequiredState(
+    modifier: Modifier,
+    onConfigure: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val configureFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { configureFocus.requestPlayerControlFocus() }
+    Column(modifier.fillMaxSize()) {
+        Text("AI 推荐", style = MaterialTheme.typography.headlineLarge)
+        Column(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        ) {
+            Text("请先配置大模型", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "在「设置 → 大模型」配置模型和 API Key 后，即可使用 AI 推荐。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AiActionButton("去配置", onConfigure, modifier = Modifier.focusRequester(configureFocus))
+                AiActionButton("返回", onBack)
             }
         }
     }

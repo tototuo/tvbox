@@ -32,6 +32,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collect
 import com.tvbox.app.data.DefaultAppUpdateRepository
+import com.tvbox.app.data.videoSourceCatalogRepository
+import com.tvbox.app.data.LocalTvSourceFileReader
 import com.tvbox.app.data.DefaultDoubanHotRepository
 import com.tvbox.app.data.DefaultMovieRepository
 import com.tvbox.app.data.SharedAppSettingsRepository
@@ -145,11 +147,13 @@ class MainActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_MENU) {
             val current = viewModel.state.value
-            val onSearch = current.screen == TvScreen.Search
+            val mode = current.phoneSearchMode.takeUnless {
+                current.screen == TvScreen.AiRecommend && !current.aiInputEnabled
+            }
             when (event.action) {
-                KeyEvent.ACTION_DOWN -> if (searchMenuShortcut.keyDown(onSearch, event.repeatCount)) return true
+                KeyEvent.ACTION_DOWN -> if (searchMenuShortcut.keyDown(mode, event.repeatCount)) return true
                 KeyEvent.ACTION_UP -> {
-                    val result = searchMenuShortcut.keyUp(onSearch, current.phoneSearchDialogVisible, event.isCanceled)
+                    val result = searchMenuShortcut.keyUp(mode, current.phoneSearchDialogVisible, event.isCanceled)
                     if (result.openScanner) viewModel.openPhoneSearchDialog()
                     if (result.consumed) return true
                 }
@@ -168,6 +172,10 @@ class MainActivity : ComponentActivity() {
             keyCode == KeyEvent.KEYCODE_CHANNEL_UP ||
             keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN
 
+    override fun onResume() {
+        super.onResume()
+        viewModel.syncVideoSources()
+    }
     override fun onPause() {
         searchMenuShortcut.reset()
         super.onPause()
@@ -478,12 +486,14 @@ private class TvBoxViewModelFactory(
                 cache = SharedDoubanHotCache(activity.applicationContext),
             ),
             appUpdateRepository = DefaultAppUpdateRepository(activity.applicationContext),
+            videoSourceCatalogRepository = videoSourceCatalogRepository(activity.applicationContext),
             appSettingsRepository = SharedAppSettingsRepository(activity.applicationContext),
             playbackHealthRepository = SharedPlaybackHealthRepository(activity.applicationContext),
             // 历史同步到 Android TV 主屏「接下来播放」
             historyRepository = WatchNextHistoryRepository(activity.applicationContext, SharedHistoryRepository(activity.applicationContext)),
             platformLiveFavoritesRepository = SharedPlatformLiveFavoritesRepository(activity.applicationContext),
             liveLineMemoryRepository = SharedLiveLineMemoryRepository(activity.applicationContext),
+            localTvFileReader = LocalTvSourceFileReader(activity.applicationContext)::read,
         ) as T
     }
 }

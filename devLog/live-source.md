@@ -1,5 +1,53 @@
 ﻿# 直播源切换与 result.txt 解析 - 2026-08-01
 
+## 2026-12-01 20:39 - 撤回电视本机线路检测
+
+- 根据试用反馈撤回本机线路检测，从主工程移出 `LiveLineCheck.kt`、`LiveStreamProbe.kt` 及对应两份测试。恢复 `LiveRepository.kt`、`LiveScreen.kt`、`LiveChannelMenu.kt` 和 `TvBoxViewModel.kt` 到提交 `5adfc01` 的频道双栏与原换线逻辑。 [返回主日志](README.md)
+- 撤回后重新运行主工程单元测试，170 项全部通过。
+
+## 2026-12-01 20:12 - 电视默认线路本机检测
+
+- `LiveLineCheck.kt` 按当前频道逐条检测默认源线路，达到两条可用即停止。实际播成功的线路计入可用数并优先使用。已确认失败的线路在本机同一网络下暂时跳过，缓存有效期为 10 分钟。切换频道会取消原检测，切换网络重新判断。
+- `LiveStreamProbe.kt` 对 HTTP(S) 线路跟随跳转并限制整体检测时间。HLS 继续请求媒体分片，避免清单能打开但视频不可读的情况。
+- `LiveScreen.kt` 和 `LiveChannelMenu.kt` 在播放画面左下角显示无文字的分段进度，频道面板仅保留重检入口。当前频道所有线路均已确认失败时，可以重新检测或选择其他频道。
+- `TvBoxViewModel.kt` 保存当前网络的临时检测结果，并校验切线操作仍对应正在观看的频道。 [返回主日志](README.md)
+- 174 项单元测试全部通过，覆盖 74 条线路提前停止、失败缓存过期、默认与自定义源范围，以及 HLS 分片失效和纯文本错误响应。Release Kotlin 编译通过，设备实播和焦点待验收。
+
+## 2026-12-01 13:04 - 电视竖排频道双栏
+
+- `LiveChannelMenu.kt` 改为左分组、右频道的竖排双栏。根据已确认的设计缩窄频道栏，当前频道用高亮表示。仅有一个可用源时直接显示频道，多源时在面板右上角选择节目源或「全部频道」。
+- `LiveScreen.kt` 打开面板时定位当前频道，浏览节目源期间保留播放，确认频道才切台。方向键上下浏览、左右换栏，按返回键依次关闭源下拉和频道面板，数字选台沿用当前浏览范围。 [返回主日志](README.md)
+- 170 项单元测试、签名 Release 构建及关键 Lint 通过。测试包 `app/build/outputs/tvbox-test-apks/TVBox-v1.4.3-vertical-channel-groups-test-release.apk` 与已发布 v1.4.3 使用相同签名，APK 对齐校验通过。SHA-256 为 `11ad2ed383345afd28ca1de2cd8640f536daddcf510fd97023cca070bf2a85b9`。遥控器焦点和手机触摸待实机验收。
+
+## 2026-12-01 11:40 - 电视节目源和频道分组菜单
+
+- `LiveRepository.kt` 和 `Models.kt` 按默认源及各自定义源保存独立频道目录，仍为「全部频道」合并同组同名频道的播放线路。各源的频道号独立连续编号，保留导入时勾选的分组。
+- `LiveChannelMenu.kt` 和 `LiveScreen.kt` 使用现有左侧频道面板及手机布局。先选节目源，再在同一面板筛选分组和选台。返回先回节目源列表，再退出面板。打开面板时保持显示，方向键用于浏览焦点。
+- `TvBoxViewModel.kt` 选台时切换播放范围，方向切台和数字选台沿用当前范围。刷新时按分组、频道名和线路地址恢复当前频道，并在原源不可用时回到合并目录。
+- `LiveRepositoryTest.kt` 和 `TvBoxBrowseRecoveryTest.kt` 验证分源、合并线路、编号、刷新恢复和故障回退。 [返回主日志](README.md)
+- 170 项单元测试、签名 Release 构建、关键 Lint 和 ZIP 对齐校验通过。测试包为 `app/build/outputs/tvbox-test-apks/TVBox-v1.4.3-live-source-menu-test-release.apk`，SHA-256 为 `b502c3009ea3a5bbef9f87df830d9d65dceffdd966f1ed94b10fb33910803ee4`。实机焦点待验收。
+
+## 2026-11-30 10:06 - 本地电视源路径导入
+
+- `TvSourceManager.kt` 进入「导入本地文件」后尝试打开系统文件选择器，并保留「选择文件」「输入文件路径」「手机扫码填写」入口。两端提供路径示例 `file:///storage/emulated/0/Download/iptv.m3u`。
+- `TvSourcePhoneForm.kt` 增加局域网文件路径表单。手机发送的是电视上的路径。`TvBoxViewModel.kt` 收到路径后读取播放列表，复用现有分组预览及保存流程。
+- `LocalTvSourceFile.kt` 支持绝对路径和 `file://` 路径。使用规范路径验证共享存储范围和 M3U 扩展名，复用本地频道列表解析。
+- `AndroidManifest.xml` 和 `TvSourceManager.kt` 接入 Android 9 / 10 存储读取权限和 Android 11 及以上的「所有文件访问」系统入口。只有按路径读取受系统限制时才显示授权操作，文件选择器使用选中文件的访问权限。
+- `LiveRepositoryTest.kt`、`PhoneConfigServerTest.kt` 和 `TvBoxBrowseRecoveryTest.kt` 覆盖路径校验、扫码会话、授权后重试及导入保存。
+- 166 项单元测试、Release 编译和关键 Lint 通过。系统选择器和授权页面的电视端行为待实机验收。
+- [返回主日志](README.md)
+
+## 2026-11-28 21:50 - 添加自定义电视源
+
+- `SettingsScreen.kt` 和 `TvSourceManager.kt` 增加默认电视源开关、订阅地址输入和手机扫码、本地文件选择、分组预览与移除入口。分组初始全选，无分组时显示部分条目名称。
+- `TvSourcePhoneForm.kt` 和 `TvBoxApp.kt` 复用局域网短期扫码会话及二维码弹窗。手机提交地址后由电视验证清单，用户在电视上确认后才保存。
+- `LiveParser.kt` 和 `LiveRepository.kt` 验证 UTF-8 扩展 M3U 内容，允许无后缀订阅地址，并识别单节目 HLS 清单。多个来源的同组同名条目合并，重复播放地址去重。默认源关闭时，跳过全部内置源请求。
+- `AppSettings.kt`、`Models.kt` 和 `AppSettingsRepository.kt` 在设备上保存开关、订阅以及本地来源所选频道。系统文件选择器授予选中文件的读取权限，导入后可移除原存储介质。
+- `TvBoxViewModel.kt` 和 `LiveScreen.kt` 接入预览、保存、重新加载和电视空状态。来源变更后使旧频道列表失效，退出时关闭扫码会话和预览任务。
+- `LiveRepositoryTest.kt` 和 `PhoneConfigServerTest.kt` 加入默认源开关、分组、本地保存与读取、HLS 格式校验及扫码提交回归覆盖。
+- 全量 159 项单元测试及 Debug APK 构建通过。手机扫码、系统文件选择器和遥控器焦点待实机验收。
+- [返回主日志](README.md)
+
 ## 目标
 
 将电视直播默认数据源切换为 `yanghanhanyingshi/iptv` 生成的 `result.txt`，并兼容其分组和线路标记格式。
