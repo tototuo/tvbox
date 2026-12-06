@@ -182,7 +182,7 @@ class KuaishouResolverTest(unittest.TestCase):
 class LiveServiceTest(unittest.TestCase):
     def test_sites_expose_all_platforms(self):
         service = LiveService(Path("catalog.json"), cache_seconds=30, request_timeout_seconds=2)
-        self.assertEqual([site.id for site in service.sites()], ["douyu", "huya", "bilibili", "douyin", "kuaishou"])
+        self.assertEqual([site.id for site in service.sites()], ["douyu", "huya", "bilibili", "douyin", "kuaishou", "xhs"])
 
     def test_cache_isolated_by_site_and_room(self):
         cache = StreamCache(cache_seconds=60)

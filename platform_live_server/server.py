@@ -37,6 +37,7 @@ import tvbox_live_sync
 from bilibili_login import BilibiliLogin
 from bilibili_short_video import BilibiliShortVideo
 from short_video_base import ShortVideoProvider
+from xhs_live_resolver import XhsLiveResolver
 from xhs_short_video import XhsShortVideo
 from bilibili_resolver import BilibiliResolver
 from douyin_resolver import DouyinResolver
@@ -303,6 +304,7 @@ class LiveService:
                 cookie=os.environ.get("TVBOX_PLATFORM_LIVE_KUAISHOU_COOKIE", ""),
                 kww=os.environ.get("TVBOX_PLATFORM_LIVE_KUAISHOU_KWW", ""),
             ),
+            "xhs": XhsLiveResolver(cookie_path=XHS_COOKIE_PATH),
         }
 
         self.live_sync = LiveSyncRunner.from_config(LIVE_SYNC_CONFIG_PATH)
@@ -580,6 +582,12 @@ def create_handler(service: LiveService):
                     self._write_json(HTTPStatus.OK, service.room_statuses(pairs))
                     return
 
+                if request.path == "/v1/live/danmaku/stream":
+                    site = self._single_query(query, "site")
+                    room_id = self._single_query(query, "roomId") or self._single_query(query, "room")
+                    self._write_danmaku_sse(site, room_id)
+                    return
+
                 if request.path == "/v1/live/danmaku/info":
                     site = self._single_query(query, "site")
                     room_id = self._single_query(query, "roomId") or self._single_query(query, "room")
@@ -610,6 +618,44 @@ def create_handler(service: LiveService):
             except Exception:  # noqa: BLE001 - 服务端详细错误仅写入本机日志
                 traceback.print_exc()
                 self._write_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "解析服务内部错误，请查看电脑终端日志"})
+
+        def _write_danmaku_sse(self, site: str, room_id: str) -> None:
+            adapter = service._adapter(site)  # noqa: SLF001
+            stream_fn = getattr(adapter, "stream_danmaku", None)
+            if not callable(stream_fn):
+                self._write_json(HTTPStatus.BAD_REQUEST, {"error": f"{site} 暂不支持弹幕流桥接"})
+                return
+            self.send_response(HTTPStatus.OK.value)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                self.wfile.write(b": connected\n\n")
+                self.wfile.flush()
+            except OSError:
+                return
+
+            def _emit(sender: str, text: str) -> bool:
+                payload = json.dumps({"sender": sender, "text": text}, ensure_ascii=False, separators=(",", ":"))
+                try:
+                    self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                    return True
+                except OSError:
+                    return False
+
+            try:
+                stream_fn(room_id, _emit)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            except Exception as error:  # noqa: BLE001
+                err_payload = json.dumps({"error": str(error)}, ensure_ascii=False, separators=(",", ":"))
+                try:
+                    self.wfile.write(f"event: error\ndata: {err_payload}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                except OSError:
+                    pass
 
         def _write_live_sync_file(self, name: str) -> None:
             path = service.live_sync.file_path(name) if service.live_sync else None

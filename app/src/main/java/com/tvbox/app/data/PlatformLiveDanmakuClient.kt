@@ -49,23 +49,27 @@ private data class DanmakuBootstrapDto(
     val urls: List<String> = emptyList(),
 )
 
-/** 统一平台弹幕入口：目前支持斗鱼、哔哩哔哩、虎牙（均由电视直连平台 WSS）。 */
+@Serializable
+private data class SseDanmakuDto(
+    val sender: String = "",
+    val text: String = "",
+)
+
+/** 统一平台弹幕入口：斗鱼/B站/虎牙由电视直连平台 WSS，小红书经由本地解析服务 SSE 桥接。 */
 class DefaultLiveDanmakuClient(
     private val serviceUrl: String = BuildConfig.PLATFORM_LIVE_SERVICE_URL,
 ) : LiveDanmakuClient {
-    private val douyu = DouyuDanmakuClient()
-    private val bilibili = BilibiliDanmakuClient(serviceUrl)
-    private val huya = HuyaDanmakuClient(serviceUrl)
+    private val clients: List<LiveDanmakuClient> = listOf(
+        DouyuDanmakuClient(),
+        BilibiliDanmakuClient(serviceUrl),
+        HuyaDanmakuClient(serviceUrl),
+        SseBridgeDanmakuClient(serviceUrl, supportedSites = setOf("xhs")),
+    )
 
-    override fun supports(site: String): Boolean =
-        douyu.supports(site) || bilibili.supports(site) || huya.supports(site)
+    override fun supports(site: String): Boolean = clients.any { it.supports(site) }
 
-    override fun observeRoom(site: String, roomId: String): Flow<LiveDanmakuMessage> = when {
-        douyu.supports(site) -> douyu.observeRoom(site, roomId)
-        bilibili.supports(site) -> bilibili.observeRoom(site, roomId)
-        huya.supports(site) -> huya.observeRoom(site, roomId)
-        else -> emptyFlow()
-    }
+    override fun observeRoom(site: String, roomId: String): Flow<LiveDanmakuMessage> =
+        clients.firstOrNull { it.supports(site) }?.observeRoom(site, roomId) ?: emptyFlow()
 }
 
 private val danmakuBootstrapJson = Json { ignoreUnknownKeys = true }
@@ -258,6 +262,88 @@ class HuyaDanmakuClient(
                 } finally {
                     heartbeatJob?.cancel()
                     socket.cancel()
+                }
+                if (!currentCoroutineContext().isActive) break
+                attempt++
+                delay((1_500L * attempt.coerceAtMost(4)).coerceAtMost(6_000L))
+            }
+        }.buffer(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
+}
+
+/** 服务端 SSE 弹幕桥接客户端：用于需要服务端签名/Cookie 代连上游 WS 的平台（如小红书直播）。 */
+class SseBridgeDanmakuClient(
+    private val serviceUrl: String = BuildConfig.PLATFORM_LIVE_SERVICE_URL,
+    private val supportedSites: Set<String> = setOf("xhs"),
+    private val client: OkHttpClient = defaultDanmakuWsHttpClient(),
+) : LiveDanmakuClient {
+    private val nextId = AtomicLong(1L)
+
+    override fun supports(site: String): Boolean = supportedSites.any { it.equals(site, ignoreCase = true) }
+
+    override fun observeRoom(site: String, roomId: String): Flow<LiveDanmakuMessage> {
+        val cleanSite = site.trim().lowercase()
+        val cleanRoomId = roomId.trim()
+        if (!supports(cleanSite) || cleanRoomId.isEmpty() || serviceUrl.isBlank()) return emptyFlow()
+        return channelFlow {
+            var attempt = 0
+            while (currentCoroutineContext().isActive) {
+                val base = serviceUrl.trim().trimEnd('/').toHttpUrlOrNull() ?: break
+                val url = base.newBuilder()
+                    .addPathSegments("v1/live/danmaku/stream")
+                    .addQueryParameter("site", cleanSite)
+                    .addQueryParameter("roomId", cleanRoomId)
+                    .build()
+                val call = client.newCall(
+                    Request.Builder()
+                        .url(url)
+                        .header("Accept", "text/event-stream")
+                        .get()
+                        .build(),
+                )
+                val cancelWatcher = launch(Dispatchers.IO) {
+                    try {
+                        CompletableDeferred<Unit>().await()
+                    } catch (cancelled: CancellationException) {
+                        call.cancel()
+                        throw cancelled
+                    }
+                }
+                try {
+                    withContext(Dispatchers.IO) {
+                        call.execute().use { response ->
+                            if (!response.isSuccessful) return@use
+                            attempt = 0
+                            val source = response.body.source()
+                            while (currentCoroutineContext().isActive && !source.exhausted()) {
+                                val line = source.readUtf8Line() ?: break
+                                if (!line.startsWith("data:")) continue
+                                val payload = line.removePrefix("data:").trim()
+                                if (payload.isEmpty()) continue
+                                val dto = runCatching {
+                                    danmakuBootstrapJson.decodeFromString<SseDanmakuDto>(payload)
+                                }.getOrNull() ?: continue
+                                val text = dto.text.trim()
+                                if (text.isNotEmpty()) {
+                                    trySend(
+                                        LiveDanmakuMessage(
+                                            id = nextId.getAndIncrement(),
+                                            sender = dto.sender.trim(),
+                                            text = text,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    call.cancel()
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // 断开重连
+                } finally {
+                    cancelWatcher.cancel()
+                    call.cancel()
                 }
                 if (!currentCoroutineContext().isActive) break
                 attempt++
