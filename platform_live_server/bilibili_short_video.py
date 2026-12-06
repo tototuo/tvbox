@@ -415,3 +415,49 @@ class BilibiliShortVideo(ShortVideoProvider):
             items.append({"timeMs": time_ms, "text": text})
         items.sort(key=lambda entry: entry["timeMs"])
         return {"items": items[:2000]}
+
+    def history_list(self, cursor: str = "") -> dict[str, Any]:
+        """拉取 B站账号的官方观看历史列表（需已登录）。"""
+        if not self._cookie_value("SESSDATA"):
+            raise PlatformResolverError("请先在账号管理中登录 B站以查看观看历史")
+        params: dict[str, Any] = {"type": "archive", "ps": 20}
+        if ":" in cursor:
+            max_id, view_at = cursor.split(":", 1)
+            if max_id.strip().isdigit() and view_at.strip().isdigit():
+                params["max"] = int(max_id.strip())
+                params["view_at"] = int(view_at.strip())
+                params["business"] = "archive"
+        payload = self._get_json(
+            "https://api.bilibili.com/x/web-interface/history/cursor",
+            params=params,
+        )
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        raw_list = data.get("list") if isinstance(data.get("list"), list) else []
+        items: list[dict[str, str]] = []
+        for entry in raw_list:
+            if not isinstance(entry, dict):
+                continue
+            hist = entry.get("history") if isinstance(entry.get("history"), dict) else {}
+            bvid = str(hist.get("bvid") or "").strip()
+            oid = str(hist.get("oid") or "").strip()
+            cid = str(hist.get("cid") or "").strip()
+            if not bvid:
+                continue
+            cover = str(entry.get("cover") or "").strip()
+            if cover.startswith("//"):
+                cover = "https:" + cover
+            items.append(
+                {
+                    "id": bvid,
+                    "xsecToken": f"{oid}:{cid}" if (oid and cid) else "",
+                    "title": str(entry.get("title") or "").strip(),
+                    "author": str(entry.get("author_name") or "").strip(),
+                    "cover": cover,
+                    "likes": _format_time(entry.get("view_at")),
+                }
+            )
+        cur = data.get("cursor") if isinstance(data.get("cursor"), dict) else {}
+        next_max = int(cur.get("max") or 0)
+        next_view_at = int(cur.get("view_at") or 0)
+        next_cursor = f"{next_max}:{next_view_at}" if (raw_list and next_max > 0 and next_view_at > 0) else ""
+        return {"items": items, "cursor": next_cursor}

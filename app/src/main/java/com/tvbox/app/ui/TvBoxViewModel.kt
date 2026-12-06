@@ -266,6 +266,12 @@ data class TvBoxUiState(
     val shortVideoCommentsHasMore: Boolean = false,
     val shortVideoCommentsLoading: Boolean = false,
     val shortVideoCommentsError: String? = null,
+    // 左侧历史浏览视频抽屉（菜单键打开，返回键关闭，确认键切换播放）
+    val shortVideoHistoryVisible: Boolean = false,
+    val shortVideoHistory: List<ShortVideoItem> = emptyList(),
+    val shortVideoHistoryCursor: String = "",
+    val shortVideoHistoryLoading: Boolean = false,
+    val shortVideoHistoryError: String? = null,
     val availableUpdate: AppUpdate? = null,
     val updateDialogVisible: Boolean = false,
     val updateChecking: Boolean = false,
@@ -398,6 +404,7 @@ class TvBoxViewModel(
     private var shortVideoPlayJob: Job? = null
     private var shortVideoCommentsJob: Job? = null
     private var shortVideoDanmakuJob: Job? = null
+    private var shortVideoHistoryJob: Job? = null
     private val shortVideoPlayCache = mutableMapOf<String, ShortVideoPlay>() // 笔记 id → 播放地址（预取下一条）
     private val historyWriteMutex = Mutex()
     private var aiJob: Job? = null
@@ -762,6 +769,7 @@ class TvBoxViewModel(
         shortVideoPlayJob?.cancel()
         shortVideoCommentsJob?.cancel()
         shortVideoDanmakuJob?.cancel()
+        shortVideoHistoryJob?.cancel()
         shortVideoPlayCache.clear()
         _state.update {
             it.copy(
@@ -775,6 +783,11 @@ class TvBoxViewModel(
                 shortVideoError = null,
                 shortVideoCommentsVisible = false,
                 shortVideoComments = emptyList(),
+                shortVideoHistoryVisible = false,
+                shortVideoHistory = emptyList(),
+                shortVideoHistoryCursor = "",
+                shortVideoHistoryLoading = false,
+                shortVideoHistoryError = null,
             )
         }
         if (platform.requiresLoginForFeed) {
@@ -935,6 +948,92 @@ class TvBoxViewModel(
     fun closeShortVideoComments() {
         shortVideoCommentsJob?.cancel()
         _state.update { it.copy(shortVideoCommentsVisible = false, shortVideoCommentsLoading = false) }
+    }
+
+    /** 菜单键：打开 / 关闭左侧历史浏览视频抽屉。 */
+    fun toggleShortVideoHistory() {
+        val state = _state.value
+        if (!state.shortVideoPlatform.supportsHistoryList) return
+        if (state.shortVideoHistoryVisible) {
+            closeShortVideoHistory()
+            return
+        }
+        shortVideoCommentsJob?.cancel()
+        shortVideoHistoryJob?.cancel()
+        _state.update {
+            it.copy(
+                shortVideoCommentsVisible = false,
+                shortVideoCommentsLoading = false,
+                shortVideoHistoryVisible = true,
+                shortVideoHistory = emptyList(),
+                shortVideoHistoryCursor = "",
+                shortVideoHistoryError = null,
+            )
+        }
+        loadMoreShortVideoHistory()
+    }
+
+    fun closeShortVideoHistory() {
+        shortVideoHistoryJob?.cancel()
+        _state.update { it.copy(shortVideoHistoryVisible = false, shortVideoHistoryLoading = false) }
+    }
+
+    fun loadMoreShortVideoHistory() {
+        val state = _state.value
+        if (!state.shortVideoPlatform.supportsHistoryList) return
+        if (shortVideoHistoryJob?.isActive == true) return
+        if (state.shortVideoHistory.isNotEmpty() && state.shortVideoHistoryCursor.isBlank()) return
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val platform = state.shortVideoPlatform
+        val cursor = state.shortVideoHistoryCursor
+        _state.update { it.copy(shortVideoHistoryLoading = true, shortVideoHistoryError = null) }
+        shortVideoHistoryJob = viewModelScope.launch {
+            runCatching { shortVideoRepository.historyList(serviceUrl, cursor, platform) }
+                .onSuccess { page ->
+                    _state.update {
+                        it.copy(
+                            shortVideoHistory = (it.shortVideoHistory + page.items).distinctBy { v -> v.id },
+                            shortVideoHistoryCursor = page.cursor,
+                            shortVideoHistoryLoading = false,
+                            shortVideoHistoryError = if (it.shortVideoHistory.isEmpty() && page.items.isEmpty()) "暂无观看历史" else null,
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _state.update { it.copy(shortVideoHistoryLoading = false, shortVideoHistoryError = error.userMessage()) }
+                }
+        }
+    }
+
+    /** 从历史抽屉选择某条视频并立即切换播放。 */
+    fun playShortVideoItem(item: ShortVideoItem) {
+        shortVideoCommentsJob?.cancel()
+        shortVideoDanmakuJob?.cancel()
+        shortVideoHistoryJob?.cancel()
+        _state.update { state ->
+            val existingIdx = state.shortVideos.indexOfFirst { it.id == item.id }
+            val (nextList, nextIndex) = if (existingIdx >= 0) {
+                state.shortVideos to existingIdx
+            } else {
+                val insertAt = (state.shortVideoIndex + 1).coerceIn(0, state.shortVideos.size)
+                val mutable = state.shortVideos.toMutableList()
+                mutable.add(insertAt, item)
+                mutable.toList() to insertAt
+            }
+            state.copy(
+                shortVideos = nextList,
+                shortVideoIndex = nextIndex,
+                shortVideoPlay = null,
+                shortVideoDanmaku = emptyList(),
+                shortVideoError = null,
+                shortVideoCommentsVisible = false,
+                shortVideoComments = emptyList(),
+                shortVideoHistoryVisible = false,
+                shortVideoHistoryLoading = false,
+            )
+        }
+        resolveCurrentShortVideo()
     }
 
     fun loadMoreShortVideoComments() {
@@ -3182,14 +3281,24 @@ class TvBoxViewModel(
             }
             TvScreen.ShortVideo -> {
                 // 评论区开着先关评论；在小红书里按返回：回到来源选择页；在选择页按返回：回首页
-                if (current.shortVideoCommentsVisible) {
+                if (current.shortVideoHistoryVisible) {
+                    closeShortVideoHistory()
+                } else if (current.shortVideoCommentsVisible) {
                     closeShortVideoComments()
                 } else if (current.shortVideoSourceSelected) {
                     shortVideoFeedJob?.cancel()
                     shortVideoPlayJob?.cancel()
                     shortVideoCommentsJob?.cancel()
                     shortVideoDanmakuJob?.cancel()
-                    _state.update { it.copy(shortVideoSourceSelected = false, shortVideoDanmaku = emptyList(), xhsLoginDialogVisible = false) }
+                    shortVideoHistoryJob?.cancel()
+                    _state.update {
+                        it.copy(
+                            shortVideoSourceSelected = false,
+                            shortVideoDanmaku = emptyList(),
+                            shortVideoHistoryVisible = false,
+                            xhsLoginDialogVisible = false,
+                        )
+                    }
                 } else {
                     _state.update { it.copy(screen = TvScreen.Home) }
                 }

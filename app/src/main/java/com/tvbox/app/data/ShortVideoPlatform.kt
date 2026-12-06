@@ -23,6 +23,9 @@ sealed class ShortVideoPlatform(
     /** 平台是否支持视频时间轴弹幕 */
     open val supportsDanmaku: Boolean = false
 
+    /** 平台是否支持在播放页拉取观看历史列表 */
+    open val supportsHistoryList: Boolean = false
+
     /** 平台是否要求先登录才能拉推荐流 */
     open val requiresLoginForFeed: Boolean = false
 
@@ -39,6 +42,9 @@ sealed class ShortVideoPlatform(
 
     /** 构造视频时间轴弹幕拉取路径；不支持时返回 null */
     open fun danmakuPath(item: ShortVideoItem, encode: (String) -> String): String? = null
+
+    /** 构造观看历史列表拉取路径；不支持时返回 null */
+    open fun historyListPath(cursor: String, encode: (String) -> String): String? = null
 
     /** 进入平台前的前置检查（返回 null 表示可直接拉流/播放，否则返回阻塞页状态） */
     open fun preflightStatus(
@@ -57,8 +63,9 @@ sealed class ShortVideoPlatform(
         override val supportsTriple: Boolean = true
         override val supportsHistoryReport: Boolean = true
         override val supportsDanmaku: Boolean = true
+        override val supportsHistoryList: Boolean = true
         override val playerHintText: String =
-            "上下键切换 · 左右键快退 / 快进 · 确认键看信息 · 播放键暂停 · 快进键倍速 · 红键点赞（长按一键三连） · 黄键收藏 · 蓝键评论 · 菜单键弹幕"
+            "上下键切换 · 左右键快退 / 快进 · 确认键看信息 · 播放键暂停 · 快进键倍速 · 红键点赞（长按一键三连） · 黄键收藏 · 蓝键评论 · 绿键弹幕设置 · 菜单键观看历史"
 
         override fun interactPath(item: ShortVideoItem, action: String, encode: (String) -> String): String =
             "v1/$id/interact?id=${encode(item.id)}&action=${encode(action)}&token=${encode(item.xsecToken)}"
@@ -68,6 +75,9 @@ sealed class ShortVideoPlatform(
 
         override fun danmakuPath(item: ShortVideoItem, encode: (String) -> String): String =
             "v1/$id/danmaku?id=${encode(item.id)}&token=${encode(item.xsecToken)}"
+
+        override fun historyListPath(cursor: String, encode: (String) -> String): String =
+            "v1/$id/history/list?cursor=${encode(cursor)}"
     }
 
     data object Xiaohongshu : ShortVideoPlatform(

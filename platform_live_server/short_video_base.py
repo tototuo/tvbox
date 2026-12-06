@@ -34,6 +34,9 @@ class ShortVideoProvider(ABC):
     def danmaku(self, item_id: str, token: str = "") -> dict[str, Any]:
         return {"items": []}
 
+    def history_list(self, cursor: str = "") -> dict[str, Any]:
+        return {"items": [], "cursor": ""}
+
     def dispatch(
         self,
         action: str,
@@ -69,4 +72,6 @@ class ShortVideoProvider(ABC):
             )
         if action == "danmaku":
             return self.danmaku(single_query(query, "id"), query.get("token", [""])[0])
+        if action == "history/list":
+            return self.history_list(query.get("cursor", [""])[0])
         raise PlatformResolverError("接口不存在")

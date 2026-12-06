@@ -355,6 +355,14 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     var okLongPressHandled by remember { mutableStateOf(false) }
     var redLongPressHandled by remember { mutableStateOf(false) }
     var danmakuSettingsVisible by remember { mutableStateOf(false) }
+    val historyListState = rememberLazyListState()
+    var historySelectedIndex by remember { mutableIntStateOf(0) }
+    LaunchedEffect(state.shortVideoHistoryVisible) {
+        if (state.shortVideoHistoryVisible) {
+            historySelectedIndex = 0
+            historyListState.scrollToItem(0)
+        }
+    }
     val danmakuEnabled = platform.supportsDanmaku && state.appSettings.platformLiveDanmakuEnabled
     val danmakuFlow = remember(item?.id) {
         MutableSharedFlow<LiveDanmakuMessage>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -518,9 +526,15 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                     AndroidKeyEvent.KEYCODE_MEDIA_REWIND -> { changeSpeed(-1); true }
                     AndroidKeyEvent.KEYCODE_PROG_RED -> { actions.toggleShortVideoLike(); true }
                     AndroidKeyEvent.KEYCODE_PROG_YELLOW -> { actions.toggleShortVideoCollect(); true }
-                    // 评论区开着时上下键滚动评论，否则切换视频
+                    // 历史抽屉或评论区开着时上下键滚动/选择，否则切换视频
                     AndroidKeyEvent.KEYCODE_DPAD_UP -> {
-                        if (state.shortVideoCommentsVisible) {
+                        if (state.shortVideoHistoryVisible) {
+                            if (state.shortVideoHistory.isNotEmpty()) {
+                                val next = (historySelectedIndex - 1).coerceAtLeast(0)
+                                historySelectedIndex = next
+                                scope.launch { historyListState.animateScrollToItem(next) }
+                            }
+                        } else if (state.shortVideoCommentsVisible) {
                             scope.launch { commentsListState.animateScrollToItem((commentsListState.firstVisibleItemIndex - 1).coerceAtLeast(0)) }
                         } else {
                             actions.switchShortVideo(-1)
@@ -528,7 +542,14 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                         true
                     }
                     AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (state.shortVideoCommentsVisible) {
+                        if (state.shortVideoHistoryVisible) {
+                            if (state.shortVideoHistory.isNotEmpty()) {
+                                val next = (historySelectedIndex + 1).coerceAtMost(state.shortVideoHistory.lastIndex)
+                                historySelectedIndex = next
+                                scope.launch { historyListState.animateScrollToItem(next) }
+                                if (next >= state.shortVideoHistory.size - 4) actions.loadMoreShortVideoHistory()
+                            }
+                        } else if (state.shortVideoCommentsVisible) {
                             scope.launch { commentsListState.animateScrollToItem(commentsListState.firstVisibleItemIndex + 1) }
                         } else {
                             actions.switchShortVideo(1)
@@ -537,8 +558,8 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                     }
                     AndroidKeyEvent.KEYCODE_PROG_BLUE -> { actions.toggleShortVideoComments(); true }
                     AndroidKeyEvent.KEYCODE_MENU -> {
-                        if (platform.supportsDanmaku) {
-                            danmakuSettingsVisible = true
+                        if (platform.supportsHistoryList) {
+                            actions.toggleShortVideoHistory()
                             true
                         } else {
                             false
@@ -546,17 +567,24 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                     }
                     AndroidKeyEvent.KEYCODE_PROG_GREEN -> {
                         if (platform.supportsDanmaku) {
-                            val nextOn = !state.appSettings.platformLiveDanmakuEnabled
-                            actions.togglePlatformLiveDanmaku()
-                            seekHint = if (nextOn) "弹幕：开" else "弹幕：关"
-                            seekHintCount++
+                            danmakuSettingsVisible = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> true
+                    // 历史抽屉开着时确认键切换播放，否则显示视频信息
+                    AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER -> {
+                        if (state.shortVideoHistoryVisible) {
+                            state.shortVideoHistory.getOrNull(historySelectedIndex)?.let { selected ->
+                                actions.playShortVideoItem(selected)
+                            }
+                        } else {
                             showInfo()
                         }
                         true
                     }
-                    AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> true
-                    // 确认键：显示视频信息；遥控器的播放键才是暂停 / 继续
-                    AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER -> { showInfo(); true }
                     AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, AndroidKeyEvent.KEYCODE_MEDIA_PLAY, AndroidKeyEvent.KEYCODE_MEDIA_PAUSE -> {
                         when (code) {
                             AndroidKeyEvent.KEYCODE_MEDIA_PLAY -> player.play()
@@ -675,6 +703,15 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                 )
             }
         }
+        if (state.shortVideoHistoryVisible) {
+            ShortVideoHistoryDrawer(
+                state = state,
+                listState = historyListState,
+                selectedIndex = historySelectedIndex,
+                currentVideoId = item?.id.orEmpty(),
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+        }
         if (state.shortVideoCommentsVisible) {
             ShortVideoComments(state, commentsListState, Modifier.align(Alignment.CenterEnd))
         }
@@ -683,6 +720,111 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                 platform.playerHintText,
                 Modifier.align(Alignment.TopCenter).padding(top = 24.dp),
             )
+        }
+    }
+}
+
+/** 左侧观看历史抽屉：上下键选择，确认键切换播放，菜单键 / 返回键关闭。 */
+@Composable
+private fun ShortVideoHistoryDrawer(
+    state: TvBoxUiState,
+    listState: LazyListState,
+    selectedIndex: Int,
+    currentVideoId: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(440.dp)
+            .background(Color(0xE6101010))
+            .padding(horizontal = 22.dp, vertical = 20.dp),
+    ) {
+        Text("观看历史", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(
+            "上下键选择 · 确认键播放 · 返回键关闭",
+            color = Color(0xFF999999),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 4.dp, bottom = 14.dp),
+        )
+        when {
+            state.shortVideoHistory.isEmpty() && state.shortVideoHistoryLoading -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            }
+            state.shortVideoHistory.isEmpty() && state.shortVideoHistoryError != null -> {
+                Text(state.shortVideoHistoryError, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium)
+            }
+            else -> {
+                LazyColumn(
+                    state = listState,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(state.shortVideoHistory.size, key = { state.shortVideoHistory[it].id }) { index ->
+                        val entry = state.shortVideoHistory[index]
+                        val selected = index == selectedIndex
+                        val playing = entry.id == currentVideoId
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    when {
+                                        selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                        playing -> Color(0x33FFFFFF)
+                                        else -> Color(0x1AFFFFFF)
+                                    },
+                                )
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = entry.title.ifBlank { entry.id },
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selected || playing) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (entry.author.isNotBlank()) {
+                                    Text(
+                                        text = "@${entry.author}",
+                                        color = Color(0xFFBBBBBB),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (entry.likes.isNotBlank()) {
+                                    Text(
+                                        text = entry.likes,
+                                        color = Color(0xFF888888),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                if (playing) {
+                                    Text(
+                                        text = "播放中",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (state.shortVideoHistoryLoading) {
+                        item {
+                            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(modifier = Modifier.size(22.dp))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

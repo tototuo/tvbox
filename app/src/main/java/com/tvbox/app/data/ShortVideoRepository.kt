@@ -25,6 +25,8 @@ interface ShortVideoRepository {
     suspend fun reportHistory(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform) {}
     /** 拉取视频时间轴弹幕（平台不支持时返回空列表）。 */
     suspend fun danmaku(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform): List<ShortVideoDanmakuItem> = emptyList()
+    /** 拉取账号观看历史列表（平台不支持时返回空页）。 */
+    suspend fun historyList(serviceUrl: String, cursor: String, platform: ShortVideoPlatform): ShortVideoPage = ShortVideoPage()
 }
 
 @Serializable
@@ -159,6 +161,15 @@ class DefaultShortVideoRepository : ShortVideoRepository {
     ): List<ShortVideoDanmakuItem> {
         val path = platform.danmakuPath(item, ::encode) ?: return emptyList()
         return json.decodeFromString<ShortVideoDanmakuPage>(get(serviceUrl, path)).items
+    }
+
+    override suspend fun historyList(
+        serviceUrl: String,
+        cursor: String,
+        platform: ShortVideoPlatform,
+    ): ShortVideoPage {
+        val path = platform.historyListPath(cursor, ::encode) ?: return ShortVideoPage()
+        return json.decodeFromString(get(serviceUrl, path))
     }
 
     private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")
