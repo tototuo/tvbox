@@ -50,6 +50,7 @@ class BilibiliShortVideo(ShortVideoProvider):
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": USER_AGENT, "Referer": REFERER})
         self._default_fav_cache: dict[str, str] = {}
+        self._buvid_cookie: str = ""
 
     def _cookie(self) -> str:
         try:
@@ -60,9 +61,36 @@ class BilibiliShortVideo(ShortVideoProvider):
             pass
         return os.environ.get("TVBOX_PLATFORM_LIVE_BILIBILI_COOKIE", "").strip()
 
+    def _ensure_buvid_cookie(self) -> str:
+        if self._buvid_cookie:
+            return self._buvid_cookie
+        try:
+            resp = self.session.get(
+                "https://api.bilibili.com/x/frontend/finger/spi",
+                headers={"User-Agent": USER_AGENT, "Referer": REFERER},
+                timeout=self.timeout_seconds,
+            )
+            data = (resp.json() or {}).get("data") or {}
+            b3 = str(data.get("b_3") or "").strip()
+            b4 = str(data.get("b_4") or "").strip()
+            parts = []
+            if b3:
+                parts.append(f"buvid3={b3}")
+            if b4:
+                parts.append(f"buvid4={b4}")
+            self._buvid_cookie = "; ".join(parts)
+        except Exception:
+            self._buvid_cookie = ""
+        return self._buvid_cookie
+
     def _headers(self, referer: str = REFERER) -> dict[str, str]:
         headers = {"User-Agent": USER_AGENT, "Referer": referer}
         cookie = self._cookie()
+        buvid = self._ensure_buvid_cookie()
+        if cookie and buvid and "buvid3=" not in cookie:
+            cookie = f"{cookie}; {buvid}"
+        elif not cookie and buvid:
+            cookie = buvid
         if cookie:
             headers["Cookie"] = cookie
         return headers
@@ -179,7 +207,7 @@ class BilibiliShortVideo(ShortVideoProvider):
         url = str(first.get("url") or "").strip()
         backups = [str(u).strip() for u in (first.get("backup_url") or []) if str(u).strip()]
         duration = int((data.get("timelength") or 0) / 1000)
-        liked, collected = self._archive_relation(bvid, referer)
+        liked, collected, coined = self._archive_relation(bvid, referer)
         return {
             "url": url,
             "backupUrls": backups,
@@ -189,13 +217,14 @@ class BilibiliShortVideo(ShortVideoProvider):
             "headers": {"Referer": referer, "User-Agent": USER_AGENT},
             "liked": liked,
             "collected": collected,
+            "coined": coined,
             "likedCount": "",
             "collectedCount": "",
         }
 
-    def _archive_relation(self, bvid: str, referer: str) -> tuple[bool, bool]:
+    def _archive_relation(self, bvid: str, referer: str) -> tuple[bool, bool, bool]:
         if not self._csrf():
-            return False, False
+            return False, False, False
         try:
             payload = self._get_json(
                 "https://api.bilibili.com/x/web-interface/archive/relation",
@@ -203,9 +232,9 @@ class BilibiliShortVideo(ShortVideoProvider):
                 referer=referer,
             )
             rel = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-            return bool(rel.get("like")), bool(rel.get("favorite"))
+            return bool(rel.get("like")), bool(rel.get("favorite")), int(rel.get("coin") or 0) > 0
         except PlatformResolverError:
-            return False, False
+            return False, False, False
 
     def comments(self, bvid: str, token: str = "", cursor: str = "") -> dict[str, Any]:
         bvid = bvid.strip()
@@ -309,10 +338,12 @@ class BilibiliShortVideo(ShortVideoProvider):
 
     def _post_form(self, url: str, data: dict[str, Any], referer: str) -> dict[str, Any]:
         try:
+            headers = self._headers(referer=referer)
+            headers["Origin"] = "https://www.bilibili.com"
             response = self.session.post(
                 url,
                 data=data,
-                headers=self._headers(referer=referer),
+                headers=headers,
                 timeout=self.timeout_seconds,
             )
             response.raise_for_status()
@@ -343,6 +374,17 @@ class BilibiliShortVideo(ShortVideoProvider):
             if code not in (0, 65006 if action == "like" else 65004):
                 raise PlatformResolverError(f"B站点赞失败：{payload.get('message') or code}")
             return {"ok": True, "action": action}
+        if action == "coin":
+            payload = self._post_form(
+                "https://api.bilibili.com/x/web-interface/coin/add",
+                {"bvid": bvid, "multiply": 1, "select_like": 0, "csrf": csrf},
+                referer,
+            )
+            code = int(payload.get("code", -1) or 0)
+            # 34005 = 超过投币上限（已投过）
+            if code not in (0, 34005):
+                raise PlatformResolverError(f"B站投币失败：{payload.get('message') or code}")
+            return {"ok": True, "action": "coin"}
         if action == "triple":
             payload = self._post_form(
                 "https://api.bilibili.com/x/web-interface/archive/like/triple",
@@ -350,9 +392,19 @@ class BilibiliShortVideo(ShortVideoProvider):
                 referer,
             )
             code = int(payload.get("code", -1) or 0)
-            if code != 0:
-                raise PlatformResolverError(f"B站一键三连失败：{payload.get('message') or code}")
-            return {"ok": True, "action": "triple", "data": payload.get("data") or {}}
+            if code == 0:
+                return {"ok": True, "action": "triple", "data": payload.get("data") or {}}
+            # 若三连聚合接口触发风控，自动降级为分别执行点赞 + 投币 + 收藏
+            self.interact(bvid, "like", token)
+            try:
+                self.interact(bvid, "coin", token)
+            except PlatformResolverError:
+                pass
+            try:
+                self.interact(bvid, "collect", token)
+            except PlatformResolverError:
+                pass
+            return {"ok": True, "action": "triple"}
         if action in ("collect", "uncollect"):
             aid, _ = self._split_token(bvid, token)
             if not aid:

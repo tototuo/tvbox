@@ -38,8 +38,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -355,6 +357,11 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     var okLongPressHandled by remember { mutableStateOf(false) }
     var redLongPressHandled by remember { mutableStateOf(false) }
     var danmakuSettingsVisible by remember { mutableStateOf(false) }
+    var speedSettingsVisible by remember { mutableStateOf(false) }
+    var controlsInteractive by remember { mutableStateOf(false) }
+    var scrubPreviewMs by remember { mutableStateOf<Long?>(null) }
+    var lastSeekEventTime by remember { mutableLongStateOf(Long.MIN_VALUE) }
+    val controlBarFirstFocus = remember { FocusRequester() }
     val historyListState = rememberLazyListState()
     var historySelectedIndex by remember { mutableIntStateOf(0) }
     LaunchedEffect(state.shortVideoHistoryVisible) {
@@ -409,13 +416,33 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         infoVisible = true
         infoShowCount++
     }
-    LaunchedEffect(infoShowCount) {
-        delay(SHORT_VIDEO_HINT_MS)
-        infoVisible = false
-    }
-    LaunchedEffect(state.shortVideoIndex) { showInfo() }
-    LaunchedEffect(play?.liked, play?.collected) { showInfo() }
     val focus = remember { FocusRequester() }
+    LaunchedEffect(infoShowCount, controlsInteractive) {
+        delay(if (controlsInteractive) 6_000L else SHORT_VIDEO_HINT_MS)
+        infoVisible = false
+        if (controlsInteractive) {
+            controlsInteractive = false
+            runCatching { focus.requestFocus() }
+        }
+    }
+    LaunchedEffect(controlsInteractive) {
+        if (controlsInteractive) {
+            infoVisible = true
+            infoShowCount++
+            runCatching { controlBarFirstFocus.requestFocus() }
+        }
+    }
+    LaunchedEffect(state.shortVideoIndex) {
+        controlsInteractive = false
+        scrubPreviewMs = null
+        showInfo()
+    }
+    LaunchedEffect(play?.liked, play?.coined, play?.collected) { showInfo() }
+    BackHandler(enabled = controlsInteractive) {
+        controlsInteractive = false
+        infoVisible = false
+        runCatching { focus.requestFocus() }
+    }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -469,11 +496,36 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         showInfo()
     }
 
-    fun seekBy(deltaMs: Long) {
-        val target = (player.currentPosition + deltaMs).coerceIn(0L, (player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE))
-        player.seekTo(target)
-        seekHint = if (deltaMs > 0) "快进 ${deltaMs / 1000} 秒" else "快退 ${-deltaMs / 1000} 秒"
+    fun stepScrub(direction: Int, repeatCount: Int, eventTime: Long) {
+        if (repeatCount > 0 && lastSeekEventTime != Long.MIN_VALUE && eventTime - lastSeekEventTime < 150L) return
+        lastSeekEventTime = eventTime
+        val stepMs = when {
+            repeatCount < 5 -> SHORT_VIDEO_SEEK_MS
+            repeatCount < 13 -> 30_000L
+            else -> 60_000L
+        }
+        val base = scrubPreviewMs ?: player.currentPosition
+        val maxDur = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        val target = (base + direction * stepMs).coerceIn(0L, maxDur)
+        scrubPreviewMs = target
+        val dirLabel = if (direction > 0) "快进" else "快退"
+        val stepTag = if (repeatCount >= 5) " (+${stepMs / 1000}s)" else ""
+        seekHint = if (durationMs > 0) "$dirLabel$stepTag  ${formatClock(target)} / ${formatClock(durationMs)}" else "$dirLabel  ${formatClock(target)}"
         seekHintCount++
+        showInfo()
+    }
+
+    fun commitScrub() {
+        val target = scrubPreviewMs ?: return
+        scrubPreviewMs = null
+        lastSeekEventTime = Long.MIN_VALUE
+        player.seekTo(target)
+    }
+
+    fun togglePlayPause() {
+        if (player.playWhenReady) player.pause() else player.play()
+        paused = !player.playWhenReady
+        showInfo()
     }
 
     Box(
@@ -483,11 +535,34 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             .focusRequester(focus)
             .onPreviewKeyEvent { event ->
                 val code = event.nativeKeyEvent.keyCode
-                // 左右键长按会连续触发 KeyDown，用 KeyDown 实现连续快进；其余键在 KeyUp 时处理
+                // 底部控制栏处于交互状态时，左右键和确认键交给按钮自己处理；上键收起控制栏
+                if (controlsInteractive && !state.shortVideoHistoryVisible && !state.shortVideoCommentsVisible) {
+                    if (code == AndroidKeyEvent.KEYCODE_DPAD_LEFT ||
+                        code == AndroidKeyEvent.KEYCODE_DPAD_RIGHT ||
+                        code == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+                        code == AndroidKeyEvent.KEYCODE_ENTER
+                    ) {
+                        if (event.type == KeyEventType.KeyDown) showInfo()
+                        return@onPreviewKeyEvent false
+                    }
+                    if (code == AndroidKeyEvent.KEYCODE_DPAD_UP && event.type == KeyEventType.KeyUp) {
+                        controlsInteractive = false
+                        infoVisible = false
+                        runCatching { focus.requestFocus() }
+                        return@onPreviewKeyEvent true
+                    }
+                }
+                // 左右键长按加速预览快进/快退，松手一次性 seek；其余键在 KeyUp 时处理
                 if (event.type == KeyEventType.KeyDown) {
                     when (code) {
-                        AndroidKeyEvent.KEYCODE_DPAD_LEFT -> { seekBy(-SHORT_VIDEO_SEEK_MS); return@onPreviewKeyEvent true }
-                        AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> { seekBy(SHORT_VIDEO_SEEK_MS); return@onPreviewKeyEvent true }
+                        AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                            stepScrub(-1, event.nativeKeyEvent.repeatCount, event.nativeKeyEvent.eventTime)
+                            return@onPreviewKeyEvent true
+                        }
+                        AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            stepScrub(1, event.nativeKeyEvent.repeatCount, event.nativeKeyEvent.eventTime)
+                            return@onPreviewKeyEvent true
+                        }
                         AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER -> {
                             // 长按确认 = 点赞（像手机上双击点赞），只触发一次
                             if (event.nativeKeyEvent.repeatCount > 0 && !okLongPressHandled) {
@@ -573,15 +648,15 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                             false
                         }
                     }
-                    AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> true
-                    // 历史抽屉开着时确认键切换播放，否则显示视频信息
+                    AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> { commitScrub(); true }
+                    // 历史抽屉开着时确认键切换播放，否则呼出可操作底部控制栏
                     AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER -> {
                         if (state.shortVideoHistoryVisible) {
                             state.shortVideoHistory.getOrNull(historySelectedIndex)?.let { selected ->
                                 actions.playShortVideoItem(selected)
                             }
                         } else {
-                            showInfo()
+                            controlsInteractive = true
                         }
                         true
                     }
@@ -633,7 +708,27 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                 },
                 onDismiss = {
                     danmakuSettingsVisible = false
-                    runCatching { focus.requestFocus() }
+                    if (controlsInteractive) runCatching { controlBarFirstFocus.requestFocus() }
+                    else runCatching { focus.requestFocus() }
+                },
+            )
+        }
+        if (speedSettingsVisible) {
+            ShortVideoSpeedDialog(
+                selectedIndex = speedIndex,
+                onSelect = { idx ->
+                    speedIndex = idx
+                    player.setPlaybackSpeed(SHORT_VIDEO_SPEEDS[idx])
+                    seekHint = "倍速 ${formatSpeed(SHORT_VIDEO_SPEEDS[idx])}"
+                    seekHintCount++
+                    speedSettingsVisible = false
+                    if (controlsInteractive) runCatching { controlBarFirstFocus.requestFocus() }
+                    else runCatching { focus.requestFocus() }
+                },
+                onDismiss = {
+                    speedSettingsVisible = false
+                    if (controlsInteractive) runCatching { controlBarFirstFocus.requestFocus() }
+                    else runCatching { focus.requestFocus() }
                 },
             )
         }
@@ -646,61 +741,167 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         if (seekHint.isNotBlank()) {
             ShortVideoChip(seekHint, Modifier.align(Alignment.Center))
         }
-        // 底部：标题、作者、点赞、收藏；进度条
-        if (infoVisible || paused || state.shortVideoError != null) Column(
+        // 剧集播放器风格底部控制栏：标题、作者、点赞/投币/收藏状态、进度条与可聚焦操作按钮
+        if (infoVisible || controlsInteractive || paused || scrubPreviewMs != null || state.shortVideoError != null) Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .background(Color(0x66000000))
-                .padding(horizontal = 32.dp, vertical = 18.dp),
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.90f))))
+                .padding(horizontal = 28.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item?.let {
-                Text(
-                    text = it.title.ifBlank { platform.defaultVideoTitle },
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(modifier = Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    val meta = Color(0xFFDDDDDD)
-                    if (it.author.isNotBlank()) Text("@${it.author}", color = meta, style = MaterialTheme.typography.bodyMedium)
-                    // 点赞（红键）/ 收藏（黄键）：点过的变色
-                    Text(
-                        text = "♥ ${play?.likedCount?.ifBlank { null } ?: it.likes}",
-                        color = if (play?.liked == true) Color(0xFFFF4D6A) else meta,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (play?.liked == true) FontWeight.Bold else FontWeight.Normal,
-                    )
-                    if (play != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "★ ${play.collectedCount}",
-                            color = if (play.collected) Color(0xFFFFC53D) else meta,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (play.collected) FontWeight.Bold else FontWeight.Normal,
+                            text = it.title.ifBlank { platform.defaultVideoTitle },
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                        Row(modifier = Modifier.padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            val meta = Color(0xFFCCCCCC)
+                            if (it.author.isNotBlank()) Text("@${it.author}", color = meta, style = MaterialTheme.typography.bodySmall)
+                            if (platform.supportsInteract) {
+                                Text(
+                                    text = if (play?.liked == true) "♥ 已赞 ${play.likedCount.ifBlank { it.likes }}" else "♥ ${play?.likedCount?.ifBlank { null } ?: it.likes.ifBlank { "赞" }}",
+                                    color = if (play?.liked == true) Color(0xFFFF4D6A) else meta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (play?.liked == true) FontWeight.Bold else FontWeight.Normal,
+                                )
+                                if (platform.supportsTriple) {
+                                    Text(
+                                        text = if (play?.coined == true) "◉ 已投币" else "◎ 未投币",
+                                        color = if (play?.coined == true) Color(0xFF00AEEC) else meta,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (play?.coined == true) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                }
+                                Text(
+                                    text = if (play?.collected == true) {
+                                        if (play.collectedCount.isNotBlank()) "★ 已收藏 ${play.collectedCount}" else "★ 已收藏"
+                                    } else {
+                                        if (play?.collectedCount?.isNotBlank() == true) "★ 未收藏 ${play.collectedCount}" else "★ 未收藏"
+                                    },
+                                    color = if (play?.collected == true) Color(0xFFFFC53D) else meta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (play?.collected == true) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            }
+                            if (speedIndex != 0) {
+                                Text(formatSpeed(SHORT_VIDEO_SPEEDS[speedIndex]), color = Color(0xFF7AE2BA), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            }
+                            Text("${state.shortVideoIndex + 1}/${state.shortVideos.size}", color = meta, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
-                    if (speedIndex != 0) {
-                        Text(formatSpeed(SHORT_VIDEO_SPEEDS[speedIndex]), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Text("${state.shortVideoIndex + 1}/${state.shortVideos.size}", color = meta, style = MaterialTheme.typography.bodyMedium)
                 }
             }
             state.shortVideoError?.let {
-                Text(text = it, modifier = Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+                Text(text = it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
             }
-            Row(modifier = Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                val fraction = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
-                Box(modifier = Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x55FFFFFF))) {
-                    Box(modifier = Modifier.fillMaxWidth(fraction).height(4.dp).background(MaterialTheme.colorScheme.primary))
+            val displayPos = scrubPreviewMs ?: positionMs
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = formatClock(displayPos),
+                    modifier = Modifier.width(56.dp),
+                    color = Color.White.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                )
+                val fraction = if (durationMs > 0) (displayPos.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+                Box(modifier = Modifier.weight(1f).height(if (scrubPreviewMs != null) 6.dp else 4.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x48FFFFFF))) {
+                    Box(modifier = Modifier.fillMaxWidth(fraction).height(if (scrubPreviewMs != null) 6.dp else 4.dp).background(Color(0xFF7AE2BA)))
                 }
                 Text(
-                    text = "${formatClock(positionMs)} / ${formatClock(durationMs)}",
-                    modifier = Modifier.padding(start = 12.dp),
-                    color = Color(0xFFDDDDDD),
-                    style = MaterialTheme.typography.bodySmall,
+                    text = if (durationMs > 0) formatClock(durationMs) else "--:--",
+                    modifier = Modifier.padding(start = 12.dp).width(56.dp),
+                    color = Color.White.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                 )
+            }
+            if (controlsInteractive) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ShortVideoControlButton(
+                        text = if (paused) "播放" else "暂停",
+                        onClick = { togglePlayPause(); showInfo() },
+                        modifier = Modifier.focusRequester(controlBarFirstFocus),
+                    )
+                    ShortVideoControlButton(
+                        text = "倍速 ${formatSpeed(SHORT_VIDEO_SPEEDS[speedIndex])}",
+                        onClick = { changeSpeed(1) },
+                    )
+                    if (platform.supportsInteract) {
+                        ShortVideoControlButton(
+                            text = if (play?.liked == true) "♥ 已赞" else "♥ 点赞",
+                            active = play?.liked == true,
+                            activeColor = Color(0xFFFF4D6A),
+                            onClick = { actions.toggleShortVideoLike(); showInfo() },
+                            onLongClick = if (platform.supportsTriple) {
+                                {
+                                    actions.tripleShortVideo()
+                                    seekHint = "一键三连！"
+                                    seekHintCount++
+                                    showInfo()
+                                }
+                            } else null,
+                        )
+                        if (platform.supportsTriple) {
+                            ShortVideoControlButton(
+                                text = if (play?.coined == true) "◉ 已投币" else "◎ 投币",
+                                active = play?.coined == true,
+                                activeColor = Color(0xFF00AEEC),
+                                onClick = {
+                                    if (play?.coined != true) {
+                                        actions.coinShortVideo()
+                                        seekHint = "已投币"
+                                        seekHintCount++
+                                    }
+                                    showInfo()
+                                },
+                            )
+                        }
+                        ShortVideoControlButton(
+                            text = if (play?.collected == true) "★ 已收藏" else "★ 未收藏",
+                            active = play?.collected == true,
+                            activeColor = Color(0xFFFFC53D),
+                            onClick = { actions.toggleShortVideoCollect(); showInfo() },
+                        )
+                    }
+                    ShortVideoControlButton(
+                        text = "评论",
+                        onClick = {
+                            controlsInteractive = false
+                            actions.toggleShortVideoComments()
+                            runCatching { focus.requestFocus() }
+                        },
+                    )
+                    if (platform.supportsHistoryList) {
+                        ShortVideoControlButton(
+                            text = "历史记录",
+                            onClick = {
+                                controlsInteractive = false
+                                actions.toggleShortVideoHistory()
+                                runCatching { focus.requestFocus() }
+                            },
+                        )
+                    }
+                    ShortVideoControlButton(
+                        text = "设置",
+                        onClick = {
+                            if (platform.supportsDanmaku) danmakuSettingsVisible = true
+                            else speedSettingsVisible = true
+                        },
+                    )
+                }
             }
         }
         if (state.shortVideoHistoryVisible) {
@@ -722,6 +923,94 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             )
         }
     }
+}
+
+@Composable
+private fun ShortVideoControlButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    activeColor: Color = Color(0xFF7AE2BA),
+    onLongClick: (() -> Unit)? = null,
+) {
+    var focused by remember { mutableStateOf(false) }
+    var longPressHandled by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(8.dp)
+    val bg = when {
+        focused -> Color.White
+        active -> activeColor.copy(alpha = 0.25f)
+        else -> Color(0x38FFFFFF)
+    }
+    val fg = when {
+        focused -> Color.Black
+        active -> activeColor
+        else -> Color.White
+    }
+    Text(
+        text = text,
+        modifier = modifier
+            .tvFocusScale(shape = shape)
+            .clip(shape)
+            .onFocusChanged { focused = it.isFocused }
+            .then(
+                if (onLongClick != null) {
+                    Modifier.onPreviewKeyEvent { event ->
+                        val code = event.nativeKeyEvent.keyCode
+                        if (code != AndroidKeyEvent.KEYCODE_DPAD_CENTER && code != AndroidKeyEvent.KEYCODE_ENTER) {
+                            return@onPreviewKeyEvent false
+                        }
+                        if (event.type == KeyEventType.KeyDown) {
+                            if (event.nativeKeyEvent.repeatCount > 0 && !longPressHandled) {
+                                longPressHandled = true
+                                onLongClick()
+                                return@onPreviewKeyEvent true
+                            }
+                            return@onPreviewKeyEvent false
+                        }
+                        if (event.type == KeyEventType.KeyUp && longPressHandled) {
+                            longPressHandled = false
+                            return@onPreviewKeyEvent true
+                        }
+                        false
+                    }
+                } else Modifier,
+            )
+            .background(bg)
+            .clickable(onClick = onClick)
+            .focusable()
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        color = fg,
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = if (focused || active) FontWeight.Bold else FontWeight.Medium,
+    )
+}
+
+@Composable
+private fun ShortVideoSpeedDialog(
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("播放设置 · 倍速") },
+        text = {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SHORT_VIDEO_SPEEDS.forEachIndexed { idx, speed ->
+                    ShortVideoControlButton(
+                        text = formatSpeed(speed),
+                        active = idx == selectedIndex,
+                        onClick = { onSelect(idx) },
+                        modifier = if (idx == 0) Modifier.focusRequester(firstFocus) else Modifier,
+                    )
+                }
+            }
+        },
+        confirmButton = { SettingsActionButton(text = "关闭", onClick = onDismiss) },
+    )
 }
 
 /** 左侧观看历史抽屉：上下键选择，确认键切换播放，菜单键 / 返回键关闭。 */

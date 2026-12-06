@@ -1069,7 +1069,31 @@ class TvBoxViewModel(
     /** 黄键：收藏或取消。 */
     fun toggleShortVideoCollect() = toggleShortVideoInteract(collect = true)
 
-    /** 长按红键：平台支持时触发一键三连（点赞 + 投币 + 收藏），否则降级为点赞。 */
+    /** 投币按钮（B站）：投 1 枚硬币（投币不可撤销）。 */
+    fun coinShortVideo() {
+        val state = _state.value
+        val platform = state.shortVideoPlatform
+        if (!platform.supportsTriple) return
+        val item = state.shortVideos.getOrNull(state.shortVideoIndex) ?: return
+        val play = state.shortVideoPlay ?: return
+        if (play.coined) return
+        val updated = play.copy(coined = true)
+        shortVideoPlayCache[item.id] = updated
+        _state.update { it.copy(shortVideoPlay = updated, shortVideoError = null) }
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        viewModelScope.launch {
+            runCatching { shortVideoRepository.interact(serviceUrl, item, "coin", platform) }
+                .onFailure { error ->
+                    shortVideoPlayCache[item.id] = play
+                    _state.update {
+                        if (it.shortVideos.getOrNull(it.shortVideoIndex)?.id != item.id) it
+                        else it.copy(shortVideoPlay = play, shortVideoError = error.userMessage())
+                    }
+                }
+        }
+    }
+
+    /** 长按红键 / 长按点赞按钮：平台支持时触发一键三连（点赞 + 投币 + 收藏），否则降级为点赞。 */
     fun tripleShortVideo() {
         val state = _state.value
         val platform = state.shortVideoPlatform
@@ -1081,6 +1105,7 @@ class TvBoxViewModel(
         val play = state.shortVideoPlay ?: return
         val updated = play.copy(
             liked = true,
+            coined = true,
             collected = true,
             likedCount = if (play.liked) play.likedCount else adjustCount(play.likedCount, 1),
             collectedCount = if (play.collected) play.collectedCount else adjustCount(play.collectedCount, 1),
@@ -1103,6 +1128,7 @@ class TvBoxViewModel(
     private fun toggleShortVideoInteract(collect: Boolean) {
         val state = _state.value
         val platform = state.shortVideoPlatform
+        if (!platform.supportsInteract) return
         val item = state.shortVideos.getOrNull(state.shortVideoIndex) ?: return
         val play = state.shortVideoPlay ?: return
         val on = if (collect) !play.collected else !play.liked

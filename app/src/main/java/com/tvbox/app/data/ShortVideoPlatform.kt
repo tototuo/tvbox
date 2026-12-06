@@ -14,6 +14,9 @@ sealed class ShortVideoPlatform(
     val enabled: Boolean = true,
     val badgeLabel: String = "",
 ) {
+    /** 平台是否支持点赞 / 收藏互动 */
+    open val supportsInteract: Boolean = false
+
     /** 平台是否支持长按红键一键三连 */
     open val supportsTriple: Boolean = false
 
@@ -60,6 +63,7 @@ sealed class ShortVideoPlatform(
         defaultVideoTitle = "B站视频",
         loadingFeedText = "正在加载 B站推荐视频…",
     ) {
+        override val supportsInteract: Boolean = true
         override val supportsTriple: Boolean = true
         override val supportsHistoryReport: Boolean = true
         override val supportsDanmaku: Boolean = true
@@ -88,6 +92,7 @@ sealed class ShortVideoPlatform(
         defaultVideoTitle = "小红书视频",
         loadingFeedText = "正在加载小红书推荐视频…",
     ) {
+        override val supportsInteract: Boolean = true
         override val requiresLoginForFeed: Boolean = true
 
         override fun preflightStatus(

@@ -66,8 +66,9 @@ data class ShortVideoPlay(
     val height: Int = 0,
     val duration: Int = 0,
     val headers: Map<String, String> = emptyMap(),
-    // 自己是否已点赞 / 收藏，以及点赞数、收藏数（可能是“1.2万”这种文字）
+    // 自己是否已点赞 / 投币 / 收藏，以及点赞数、收藏数（可能是“1.2万”这种文字）
     val liked: Boolean = false,
+    val coined: Boolean = false,
     val collected: Boolean = false,
     val likedCount: String = "",
     val collectedCount: String = "",

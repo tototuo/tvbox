@@ -162,14 +162,11 @@ class DefaultMovieRepository(
         }
 
         val requestedPage = page.coerceAtLeast(1)
-        val permits = Semaphore(if (filters.isActive) MAX_PARALLEL_SOURCE_REQUESTS else distinctTypeIds.size)
         val results = coroutineScope {
             distinctTypeIds.map { typeId ->
                 async {
                     try {
-                        permits.withPermit {
-                            Result.success(loadMovies(line, requestedPage, typeId, filters = filters))
-                        }
+                        Result.success(loadMovies(line, requestedPage, typeId, filters = filters))
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Throwable) {
@@ -180,7 +177,7 @@ class DefaultMovieRepository(
         }
 
         val pages = results.mapNotNull { it.getOrNull() }
-        if (pages.isEmpty() || (filters.isActive && pages.size != distinctTypeIds.size)) {
+        if (pages.isEmpty()) {
             throw results.firstNotNullOfOrNull { it.exceptionOrNull() }
                 ?: IllegalStateException("分类数据加载失败")
         }
@@ -478,6 +475,16 @@ class DefaultMovieRepository(
             .filter { it.isLetterOrDigit() }
     }
 
+    private fun matchesAreaFilter(vodArea: String, filterArea: String): Boolean {
+        if (vodArea.contains(filterArea, ignoreCase = true)) return true
+        val stripped = filterArea.removePrefix("中国").trim()
+        if (stripped.length >= 2 && vodArea.contains(stripped, ignoreCase = true)) return true
+        if (filterArea == "中国大陆" || filterArea == "大陆" || filterArea == "内地") {
+            return vodArea.contains("大陆") || vodArea.contains("内地") || vodArea.contains("中国")
+        }
+        return false
+    }
+
     private suspend fun loadMovies(
         line: ApiLine,
         page: Int,
@@ -506,7 +513,7 @@ class DefaultMovieRepository(
             )
             if (filters.isActive) {
                 check(response.list.all { item ->
-                    (filters.area == null || item.vodArea.contains(filters.area, ignoreCase = true)) &&
+                    (filters.area == null || matchesAreaFilter(item.vodArea, filters.area)) &&
                         (filters.year == null || item.vodYear.catalogYear() == filters.year) &&
                         (filters.genre == null || item.vodClass.contains(filters.genre, ignoreCase = true))
                 }) { "当前视频源返回了与筛选条件不符的影片，请重试" }
