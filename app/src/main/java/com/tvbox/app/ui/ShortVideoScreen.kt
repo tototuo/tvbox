@@ -63,6 +63,8 @@ import com.tvbox.app.ui.components.tvFocusScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.tvbox.app.data.ShortVideoComment
+import com.tvbox.app.data.ShortVideoPlatform
+import com.tvbox.app.data.ShortVideoPreflight
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -82,23 +84,42 @@ private const val SHORT_VIDEO_HINT_MS = 4_000L
 fun ShortVideoScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
     BackHandler { actions.goBack() }
     if (state.xhsLoginDialogVisible) XhsLoginDialog(state, actions)
+    if (state.bilibiliLoginDialogVisible) BilibiliLoginDialog(state, actions)
     if (!state.shortVideoSourceSelected) {
         ShortVideoSources(state, actions)
         return
     }
-    val login = state.xhsLogin
+    val platform = state.shortVideoPlatform
+    when (val preflight = platform.preflightStatus(state.xhsLogin, state.xhsLoginError)) {
+        is ShortVideoPreflight.Loading -> {
+            PageSurface { padding -> LoadingState(text = preflight.message, modifier = Modifier.padding(padding)) }
+            return
+        }
+        is ShortVideoPreflight.Error -> {
+            ShortVideoMessage(
+                platform = platform,
+                message = preflight.message,
+                buttonText = if (preflight.retryable) "重试" else null,
+                onClick = if (preflight.retryable) ({ actions.openShortVideoPlatform(platform) }) else null,
+            )
+            return
+        }
+        is ShortVideoPreflight.NeedLogin -> {
+            ShortVideoMessage(
+                platform = platform,
+                message = preflight.message,
+                buttonText = preflight.buttonText,
+                onClick = actions::openXhsLoginDialog,
+            )
+            return
+        }
+        null -> Unit
+    }
     when {
-        state.xhsLoginError != null -> ShortVideoMessage("无法连接解析服务：${state.xhsLoginError}", "重试", actions::openXhsShortVideo)
-        login == null -> PageSurface { padding -> LoadingState(text = "正在检查小红书登录…", modifier = Modifier.padding(padding)) }
-        !login.installed -> ShortVideoMessage("解析服务上没有安装 Spider_XHS，暂时不能刷小红书", null, null)
-        !login.loggedIn -> ShortVideoMessage(
-            if (login.expired) "小红书登录已失效，请重新扫码" else "刷小红书视频需要先登录（建议用小号）",
-            "扫码登录小红书",
-            actions::openXhsLoginDialog,
-        )
         state.shortVideos.isEmpty() && state.shortVideoError != null ->
-            ShortVideoMessage(state.shortVideoError, "重试", actions::loadMoreShortVideos)
-        state.shortVideos.isEmpty() -> PageSurface { padding -> LoadingState(text = "正在加载推荐视频…", modifier = Modifier.padding(padding)) }
+            ShortVideoMessage(platform, state.shortVideoError, "重试", actions::loadMoreShortVideos)
+        state.shortVideos.isEmpty() ->
+            PageSurface { padding -> LoadingState(text = platform.loadingFeedText, modifier = Modifier.padding(padding)) }
         else -> ShortVideoPlayer(state, actions)
     }
 }
@@ -108,7 +129,7 @@ fun ShortVideoScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
 private fun ShortVideoSources(state: TvBoxUiState, actions: TvBoxViewModel) {
     val focus = remember { FocusRequester() }
     var accountsVisible by remember { mutableStateOf(false) }
-    if (accountsVisible && !state.xhsLoginDialogVisible) {
+    if (accountsVisible && !state.xhsLoginDialogVisible && !state.bilibiliLoginDialogVisible) {
         ShortVideoAccountsDialog(state, actions, onDismiss = { accountsVisible = false })
     }
     PageSurface { padding ->
@@ -125,20 +146,18 @@ private fun ShortVideoSources(state: TvBoxUiState, actions: TvBoxViewModel) {
                 // 右上角：账号管理（各平台登录状态、登录 / 切换 / 退出）
                 SettingsActionButton(text = "账号管理", onClick = { accountsVisible = true }, modifier = Modifier.padding(bottom = 24.dp))
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                ShortVideoSourceCard(
-                    title = "小红书",
-                    subtitle = "首页推荐里的视频笔记，需扫码登录",
-                    label = "",
-                    onClick = actions::openXhsShortVideo,
-                    modifier = Modifier.focusRequester(focus),
-                )
-                ShortVideoSourceCard(
-                    title = "抖音",
-                    subtitle = "推荐流需要登录，暂未实现",
-                    label = "未实现",
-                    onClick = {},
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                ShortVideoPlatform.all.forEachIndexed { index, platform ->
+                    ShortVideoSourceCard(
+                        title = platform.displayName,
+                        subtitle = platform.cardSubtitle,
+                        label = platform.badgeLabel,
+                        onClick = { actions.openShortVideoPlatform(platform) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(if (index == 0) Modifier.focusRequester(focus) else Modifier),
+                    )
+                }
             }
         }
     }
@@ -149,11 +168,25 @@ private fun ShortVideoSources(state: TvBoxUiState, actions: TvBoxViewModel) {
 @Composable
 private fun ShortVideoAccountsDialog(state: TvBoxUiState, actions: TvBoxViewModel, onDismiss: () -> Unit) {
     val login = state.xhsLogin
+    val biliLogin = state.bilibiliLogin
+    val (biliStatus, biliColor) = bilibiliLoginStatusLine(biliLogin, state.bilibiliLoginStatusError)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("账号管理") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(18.dp), modifier = Modifier.width(560.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.width(620.dp)) {
+                AccountRow(
+                    platform = "哔哩哔哩",
+                    status = biliStatus,
+                    statusColor = biliColor,
+                ) {
+                    if (biliLogin?.loggedIn == true) {
+                        SettingsActionButton(text = "切换账号", onClick = actions::switchBilibiliAccount)
+                        SettingsActionButton(text = "退出登录", onClick = actions::logoutBilibili)
+                    } else {
+                        SettingsActionButton(text = "扫码登录", onClick = actions::openBilibiliLoginDialog)
+                    }
+                }
                 AccountRow(
                     platform = "小红书",
                     status = when {
@@ -175,7 +208,7 @@ private fun ShortVideoAccountsDialog(state: TvBoxUiState, actions: TvBoxViewMode
                 }
                 AccountRow(platform = "抖音", status = "未实现", statusColor = MaterialTheme.colorScheme.onSurfaceVariant) {}
                 Text(
-                    "登录信息只保存在解析服务那台电脑上，不在电视里。切换账号会先退出当前账号，再扫新账号的码。",
+                    "登录信息只保存在解析服务那台电脑上，不在电视里。B站账号与「直播」页共用。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -214,7 +247,7 @@ private fun ShortVideoSourceCard(
     val disabled = label.isNotBlank()
     Column(
         modifier = modifier
-            .width(300.dp)
+            .height(136.dp)
             .tvFocusScale(shape = shape)
             .clip(shape)
             .onFocusChanged { focused = it.isFocused || it.hasFocus }
@@ -243,12 +276,23 @@ private fun ShortVideoSourceCard(
                 )
             }
         }
-        Text(text = subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            text = subtitle,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 @Composable
-private fun ShortVideoMessage(message: String, buttonText: String?, onClick: (() -> Unit)?) {
+private fun ShortVideoMessage(
+    platform: ShortVideoPlatform,
+    message: String,
+    buttonText: String?,
+    onClick: (() -> Unit)?,
+) {
     val focus = remember { FocusRequester() }
     PageSurface { padding ->
         Column(
@@ -256,7 +300,7 @@ private fun ShortVideoMessage(message: String, buttonText: String?, onClick: (()
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Text("短视频 · 小红书", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text("短视频 · ${platform.displayName}", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Text(
                 text = message,
                 modifier = Modifier.padding(top = 10.dp, bottom = 20.dp),
@@ -277,7 +321,8 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     val context = LocalContext.current
     val item = state.shortVideos.getOrNull(state.shortVideoIndex)
     val play = state.shortVideoPlay
-    val player = remember {
+    val platform = state.shortVideoPlatform
+    val player = remember(platform) {
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(
@@ -285,8 +330,8 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                         .setAllowCrossProtocolRedirects(true)
                         .setDefaultRequestProperties(
                             mapOf(
-                                "Referer" to "https://www.xiaohongshu.com/",
-                                "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+                                "Referer" to platform.referer,
+                                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
                             ),
                         ),
                 ),
@@ -305,6 +350,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     var hintVisible by remember { mutableStateOf(true) }
     var speedIndex by remember { mutableIntStateOf(0) } // 倍速，换视频后保持
     var okLongPressHandled by remember { mutableStateOf(false) }
+    var redLongPressHandled by remember { mutableStateOf(false) }
     val commentsListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(state.shortVideoCommentsVisible) {
@@ -411,6 +457,19 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                             }
                             return@onPreviewKeyEvent true
                         }
+                        AndroidKeyEvent.KEYCODE_PROG_RED -> {
+                            // 支持一键三连的平台长按红键触发一键三连，否则降级为点赞
+                            if (event.nativeKeyEvent.repeatCount > 0 && !redLongPressHandled) {
+                                redLongPressHandled = true
+                                actions.tripleShortVideo()
+                                if (platform.supportsTriple) {
+                                    seekHint = "一键三连！"
+                                    seekHintCount++
+                                    showInfo()
+                                }
+                            }
+                            return@onPreviewKeyEvent true
+                        }
                     }
                     return@onPreviewKeyEvent code in SHORT_VIDEO_KEYS
                 }
@@ -418,6 +477,10 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                 if ((code == AndroidKeyEvent.KEYCODE_DPAD_CENTER || code == AndroidKeyEvent.KEYCODE_ENTER) && okLongPressHandled) {
                     okLongPressHandled = false
                     return@onPreviewKeyEvent true // 长按松开不再当作暂停
+                }
+                if (code == AndroidKeyEvent.KEYCODE_PROG_RED && redLongPressHandled) {
+                    redLongPressHandled = false
+                    return@onPreviewKeyEvent true
                 }
                 when (code) {
                     AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { changeSpeed(1); true }
@@ -492,7 +555,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         ) {
             item?.let {
                 Text(
-                    text = it.title.ifBlank { "小红书视频" },
+                    text = it.title.ifBlank { platform.defaultVideoTitle },
                     color = Color.White,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
@@ -544,7 +607,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         }
         if (hintVisible) {
             ShortVideoChip(
-                "上下键切换 · 左右键快退 / 快进 · 确认键看信息 · 播放键暂停 · 快进键倍速 · 红键（或长按确认）点赞 · 黄键收藏 · 蓝键评论",
+                platform.playerHintText,
                 Modifier.align(Alignment.TopCenter).padding(top = 24.dp),
             )
         }

@@ -40,7 +40,25 @@ interface PlatformLiveRepository {
     suspend fun bilibiliLoginPoll(serviceUrl: String, qrcodeKey: String): BilibiliLoginPoll =
         throw UnsupportedOperationException()
     suspend fun bilibiliLogout(serviceUrl: String): Unit = throw UnsupportedOperationException()
+    suspend fun getRoomStatuses(
+        serviceUrl: String,
+        rooms: List<PlatformLiveRoom>,
+    ): Map<String, PlatformLiveRoomStatus> = emptyMap()
 }
+
+@Serializable
+data class PlatformLiveRoomStatus(
+    val live: Boolean? = null,
+    val title: String = "",
+    val anchor: String = "",
+    val cover: String = "",
+    val online: Int = 0,
+)
+
+@Serializable
+private data class PlatformLiveRoomStatusesResponse(
+    val statuses: Map<String, PlatformLiveRoomStatus> = emptyMap(),
+)
 
 @Serializable
 data class BilibiliLoginStatus(
@@ -203,6 +221,17 @@ class DefaultPlatformLiveRepository : PlatformLiveRepository {
 
     override suspend fun bilibiliLogout(serviceUrl: String) {
         withContext(Dispatchers.IO) { get(serviceUrl, "v1/bilibili/login/logout") }
+    }
+
+    override suspend fun getRoomStatuses(
+        serviceUrl: String,
+        rooms: List<PlatformLiveRoom>,
+    ): Map<String, PlatformLiveRoomStatus> = withContext(Dispatchers.IO) {
+        if (rooms.isEmpty()) return@withContext emptyMap()
+        val itemsParam = rooms.joinToString(",") { "${it.site}:${it.roomId}" }
+        val body = get(serviceUrl, "v1/live/rooms/status?items=${itemsParam.urlEncode()}")
+        runCatching { json.decodeFromString<PlatformLiveRoomStatusesResponse>(body).statuses }
+            .getOrDefault(emptyMap())
     }
 
     private fun get(serviceUrl: String, path: String): String {

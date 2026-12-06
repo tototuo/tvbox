@@ -237,6 +237,41 @@ class DouyinResolver:
             headers={"Referer": f"https://live.douyin.com/{resolved_room_id}", "User-Agent": USER_AGENT},
         )
 
+    def get_room_status(self, room_input: str) -> dict[str, object]:
+        room_id = self._parse_room_id(room_input)
+        detail: dict = {}
+        web_rid = room_id
+        if len(room_id) > 16:
+            try:
+                detail = self._get_room_data_by_room_id(room_id)
+                room = self._nested_room(detail)
+                web_rid = text(room.get("owner", {}).get("web_rid"), room_id) if isinstance(room, dict) else room_id
+                if self._status(room) == 4 and web_rid != room_id:
+                    detail = {}
+            except PlatformResolverError:
+                detail = {}
+        if not detail:
+            try:
+                detail = self._get_room_data_by_api(web_rid)
+            except PlatformResolverError:
+                detail = self._get_room_data_by_html(web_rid)
+        room, user = self._room_and_user(detail)
+        if not room:
+            return {"live": None}
+        owner = room.get("owner") if isinstance(room.get("owner"), dict) else user
+        cover_dict = room.get("cover") if isinstance(room.get("cover"), dict) else {}
+        cover_urls = cover_dict.get("url_list") if isinstance(cover_dict.get("url_list"), list) else []
+        cover = text(cover_urls[0]) if cover_urls else ""
+        view_stats = room.get("room_view_stats") if isinstance(room.get("room_view_stats"), dict) else {}
+        online = positive_int(view_stats.get("display_value") or room.get("user_count"))
+        return {
+            "live": self._status(room) == 2,
+            "title": text(room.get("title")),
+            "anchor": text(owner.get("nickname")) if isinstance(owner, dict) else "",
+            "cover": cover,
+            "online": online,
+        }
+
     def _get_room_data_by_api(self, web_rid: str) -> dict:
         params = {
             "aid": "6383",

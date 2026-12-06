@@ -10,17 +10,19 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-/** 小红书短视频：推荐流、播放地址、扫码登录，全部经由解析服务（Cookie 只在服务端）。 */
+/** 短视频仓库：推荐流、播放地址、评论、互动与历史记录上报，按 ShortVideoPlatform 多态路由。 */
 interface ShortVideoRepository {
     suspend fun loginStatus(serviceUrl: String): XhsLoginStatus
     suspend fun loginQrcode(serviceUrl: String): XhsLoginQrcode
     suspend fun loginPoll(serviceUrl: String, key: String): XhsLoginPoll
     suspend fun logout(serviceUrl: String)
-    suspend fun feed(serviceUrl: String, cursor: String): ShortVideoPage
-    suspend fun play(serviceUrl: String, item: ShortVideoItem): ShortVideoPlay
-    suspend fun comments(serviceUrl: String, item: ShortVideoItem, cursor: String): ShortVideoCommentPage
-    /** action：like / unlike / collect / uncollect */
-    suspend fun interact(serviceUrl: String, noteId: String, action: String)
+    suspend fun feed(serviceUrl: String, cursor: String, platform: ShortVideoPlatform): ShortVideoPage
+    suspend fun play(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform): ShortVideoPlay
+    suspend fun comments(serviceUrl: String, item: ShortVideoItem, cursor: String, platform: ShortVideoPlatform): ShortVideoCommentPage
+    /** action：like / unlike / collect / uncollect / triple */
+    suspend fun interact(serviceUrl: String, item: ShortVideoItem, action: String, platform: ShortVideoPlatform)
+    /** 上报播放历史（平台不支持时自动跳过）。 */
+    suspend fun reportHistory(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform) {}
 }
 
 @Serializable
@@ -117,19 +119,24 @@ class DefaultShortVideoRepository : ShortVideoRepository {
         get(serviceUrl, "v1/xhs/login/logout")
     }
 
-    override suspend fun feed(serviceUrl: String, cursor: String): ShortVideoPage =
-        json.decodeFromString(get(serviceUrl, "v1/xhs/feed?cursor=${encode(cursor)}"))
+    override suspend fun feed(serviceUrl: String, cursor: String, platform: ShortVideoPlatform): ShortVideoPage =
+        json.decodeFromString(get(serviceUrl, "v1/${platform.id}/feed?cursor=${encode(cursor)}"))
 
-    override suspend fun play(serviceUrl: String, item: ShortVideoItem): ShortVideoPlay =
-        json.decodeFromString(get(serviceUrl, "v1/xhs/video?id=${encode(item.id)}&token=${encode(item.xsecToken)}"))
+    override suspend fun play(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform): ShortVideoPlay =
+        json.decodeFromString(get(serviceUrl, "v1/${platform.id}/video?id=${encode(item.id)}&token=${encode(item.xsecToken)}"))
 
-    override suspend fun comments(serviceUrl: String, item: ShortVideoItem, cursor: String): ShortVideoCommentPage =
+    override suspend fun comments(serviceUrl: String, item: ShortVideoItem, cursor: String, platform: ShortVideoPlatform): ShortVideoCommentPage =
         json.decodeFromString(
-            get(serviceUrl, "v1/xhs/comments?id=${encode(item.id)}&token=${encode(item.xsecToken)}&cursor=${encode(cursor)}"),
+            get(serviceUrl, "v1/${platform.id}/comments?id=${encode(item.id)}&token=${encode(item.xsecToken)}&cursor=${encode(cursor)}"),
         )
 
-    override suspend fun interact(serviceUrl: String, noteId: String, action: String) {
-        get(serviceUrl, "v1/xhs/interact?id=${encode(noteId)}&action=${encode(action)}")
+    override suspend fun interact(serviceUrl: String, item: ShortVideoItem, action: String, platform: ShortVideoPlatform) {
+        get(serviceUrl, platform.interactPath(item, action, ::encode))
+    }
+
+    override suspend fun reportHistory(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform) {
+        val path = platform.historyReportPath(item, ::encode) ?: return
+        get(serviceUrl, path)
     }
 
     private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")

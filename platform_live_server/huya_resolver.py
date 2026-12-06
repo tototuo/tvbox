@@ -327,6 +327,19 @@ class HuyaResolver:
             "urls": ["wss://cdnws.api.huya.com/"],
         }
 
+    def get_room_status(self, room_input: str) -> dict[str, object]:
+        room_id = self._parse_room_id(room_input)
+        data = self._get_mp_room_info(room_id)
+        live_status = text(data.get("liveStatus")).upper()
+        live_data = data.get("liveData") if isinstance(data.get("liveData"), dict) else {}
+        return {
+            "live": live_status == "ON" if live_status else None,
+            "title": text(live_data.get("introduction") or live_data.get("roomName")),
+            "anchor": text(live_data.get("nick")),
+            "cover": text(live_data.get("screenshot")),
+            "online": positive_int(live_data.get("totalCount")),
+        }
+
     def _get_room_info(self, room_id: str) -> tuple[str, dict]:
         try:
             response = self.session.get(

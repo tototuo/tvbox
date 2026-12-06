@@ -51,6 +51,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import com.tvbox.app.data.BilibiliLoginStatus
+import com.tvbox.app.data.PlatformLiveRoomStatus
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -232,6 +233,7 @@ internal fun PlatformLiveRoomsPanel(
                             isFavorite = state.platformLiveFavorites.any { it.id == room.id },
                             onToggleFavorite = { actions.togglePlatformLiveFavorite(room) },
                             favoritesMode = favoritesMode,
+                            liveStatus = if (favoritesMode) state.platformLiveFavoriteStatuses[room.id] else null,
                             modifier = if (index == selectedRoomIndex) {
                                 Modifier.focusRequester(selectedRoomFocusRequester)
                             } else {
@@ -335,9 +337,15 @@ private fun PlatformLiveRoomCard(
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
     favoritesMode: Boolean,
+    liveStatus: PlatformLiveRoomStatus? = null,
     modifier: Modifier = Modifier,
 ) {
-    val subtitle = listOf(room.anchor, if (favoritesMode) room.site.uppercase() else formatOnline(room.online))
+    val onlineLabel = when {
+        favoritesMode && liveStatus?.live == true && room.online > 0 -> "${room.site.uppercase()} · ${formatOnline(room.online)}"
+        favoritesMode -> room.site.uppercase()
+        else -> formatOnline(room.online)
+    }
+    val subtitle = listOf(room.anchor, onlineLabel)
         .filter { it.isNotBlank() }
         .joinToString(" / ")
     val shape = MaterialTheme.shapes.medium
@@ -391,6 +399,26 @@ private fun PlatformLiveRoomCard(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
+                }
+                if (liveStatus?.live == false) {
+                    Box(Modifier.fillMaxSize().background(Color(0x7A000000)))
+                }
+                liveStatus?.live?.let { isLive ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (isLive) Color(0xCC16A34A) else Color(0xCC3A3F45))
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = if (isLive) "● 直播中" else "未开播",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
             Text(
@@ -769,7 +797,7 @@ private const val PLATFORM_LIVE_BADGE_HIDE_DELAY_MS = 4_000L
 
 /** B站登录状态一行字：账号、Cookie 是否有效、到期日。 */
 @Composable
-private fun bilibiliLoginStatusLine(login: BilibiliLoginStatus?, error: String?): Pair<String, Color> {
+internal fun bilibiliLoginStatusLine(login: BilibiliLoginStatus?, error: String?): Pair<String, Color> {
     val ok = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val bad = MaterialTheme.colorScheme.error

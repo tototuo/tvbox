@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import socket
@@ -34,6 +35,8 @@ import shutil
 
 import tvbox_live_sync
 from bilibili_login import BilibiliLogin
+from bilibili_short_video import BilibiliShortVideo
+from short_video_base import ShortVideoProvider
 from xhs_short_video import XhsShortVideo
 from bilibili_resolver import BilibiliResolver
 from douyin_resolver import DouyinResolver
@@ -255,6 +258,25 @@ class DouyuAdapter:
             is_loop=stream.is_loop,
         )
 
+    def get_room_status(self, room_id: str) -> dict[str, object]:
+        normalized = parse_room_id(room_id)
+        response = self.resolver.session.get(
+            f"https://open.douyucdn.cn/api/RoomApi/room/{normalized}",
+            timeout=self.resolver.timeout_seconds,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return {"live": None}
+        return {
+            "live": str(data.get("room_status", "")) == "1",
+            "title": str(data.get("room_name") or "").strip(),
+            "anchor": str(data.get("owner_name") or "").strip(),
+            "cover": str(data.get("room_thumb") or "").strip(),
+            "online": int(data.get("online") or 0) if str(data.get("online") or "").isdigit() else 0,
+        }
+
 
 class LiveService:
     def __init__(self, catalog_path: Path, cache_seconds: int, request_timeout_seconds: int):
@@ -285,6 +307,11 @@ class LiveService:
 
         self.live_sync = LiveSyncRunner.from_config(LIVE_SYNC_CONFIG_PATH)
         self.xhs = XhsShortVideo(XHS_COOKIE_PATH)
+        self.bili_video = BilibiliShortVideo(BILIBILI_COOKIE_PATH, timeout_seconds=request_timeout_seconds)
+        self.short_video_providers: dict[str, ShortVideoProvider] = {
+            "xhs": self.xhs,
+            "bili": self.bili_video,
+        }
         self.bilibili_login = BilibiliLogin(
             cookie_path=BILIBILI_COOKIE_PATH,
             on_cookie_changed=self._set_bilibili_cookie,
@@ -375,6 +402,36 @@ class LiveService:
         if getter is None:
             raise PlatformResolverError(f"暂不支持 {adapter.site_name} 弹幕引导接口")
         return getter(room_id)
+
+    def room_statuses(self, items: list[tuple[str, str]]) -> dict[str, object]:
+        unique_items: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for site, room_id in items[:30]:
+            key = (site.strip().lower(), room_id.strip())
+            if key[0] and key[1] and key not in seen:
+                seen.add(key)
+                unique_items.append(key)
+
+        def check_one(site: str, room_id: str) -> tuple[str, dict[str, object]]:
+            item_key = f"{site}:{room_id}"
+            try:
+                adapter = self._adapter(site)
+                getter = getattr(adapter, "get_room_status", None)
+                if getter is None:
+                    return item_key, {"live": None}
+                status = getter(room_id)
+                return item_key, status if isinstance(status, dict) else {"live": None}
+            except Exception:
+                return item_key, {"live": None}
+
+        statuses: dict[str, dict[str, object]] = {}
+        if unique_items:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(unique_items))) as pool:
+                futures = [pool.submit(check_one, site, rid) for site, rid in unique_items]
+                for future in concurrent.futures.as_completed(futures):
+                    key, val = future.result()
+                    statuses[key] = val
+        return {"statuses": statuses}
 
     def catalog(self) -> list[CatalogChannel]:
         try:
@@ -490,9 +547,12 @@ def create_handler(service: LiveService):
                 if request.path.startswith("/tvbox/"):
                     self._write_live_sync_file(request.path.removeprefix("/tvbox/"))
                     return
-                if request.path.startswith("/v1/xhs/"):
-                    self._write_json(HTTPStatus.OK, self._xhs(request.path.removeprefix("/v1/xhs/"), query))
-                    return
+                if request.path.startswith("/v1/"):
+                    parts = request.path.removeprefix("/v1/").split("/", 1)
+                    if len(parts) == 2 and parts[0] in service.short_video_providers:
+                        provider = service.short_video_providers[parts[0]]
+                        self._write_json(HTTPStatus.OK, provider.dispatch(parts[1], query, self._single_query))
+                        return
                 if request.path == "/v1/bilibili/login/status":
                     self._write_json(HTTPStatus.OK, service.bilibili_login.status())
                     return
@@ -509,6 +569,17 @@ def create_handler(service: LiveService):
                     service.bilibili_login.logout()
                     self._write_json(HTTPStatus.OK, {"loggedIn": False})
                     return
+                if request.path == "/v1/live/rooms/status":
+                    raw_items = self._single_query(query, "items")
+                    pairs: list[tuple[str, str]] = []
+                    for token in raw_items.split(","):
+                        if ":" in token:
+                            site_part, room_part = token.split(":", 1)
+                            if site_part.strip() and room_part.strip():
+                                pairs.append((site_part.strip(), room_part.strip()))
+                    self._write_json(HTTPStatus.OK, service.room_statuses(pairs))
+                    return
+
                 if request.path == "/v1/live/danmaku/info":
                     site = self._single_query(query, "site")
                     room_id = self._single_query(query, "roomId") or self._single_query(query, "room")
@@ -539,29 +610,6 @@ def create_handler(service: LiveService):
             except Exception:  # noqa: BLE001 - 服务端详细错误仅写入本机日志
                 traceback.print_exc()
                 self._write_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "解析服务内部错误，请查看电脑终端日志"})
-
-        def _xhs(self, action: str, query: dict[str, list[str]]) -> dict[str, object]:
-            xhs = service.xhs
-            if action == "login/status":
-                return xhs.status()
-            if action == "login/qrcode":
-                return xhs.generate()
-            if action == "login/poll":
-                return xhs.poll(self._single_query(query, "key"))
-            if action == "login/logout":
-                xhs.logout()
-                return {"loggedIn": False}
-            if action == "feed":
-                return xhs.feed(query.get("cursor", [""])[0])
-            if action == "video":
-                return xhs.video(self._single_query(query, "id"), query.get("token", [""])[0])
-            if action == "comments":
-                return xhs.comments(
-                    self._single_query(query, "id"), query.get("token", [""])[0], query.get("cursor", [""])[0],
-                )
-            if action == "interact":
-                return xhs.interact(self._single_query(query, "id"), self._single_query(query, "action"))
-            raise PlatformResolverError("接口不存在")
 
         def _write_live_sync_file(self, name: str) -> None:
             path = service.live_sync.file_path(name) if service.live_sync else None

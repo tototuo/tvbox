@@ -7,6 +7,7 @@ import com.tvbox.app.data.BilibiliLoginStatus
 import com.tvbox.app.data.DefaultShortVideoRepository
 import com.tvbox.app.data.ShortVideoComment
 import com.tvbox.app.data.ShortVideoItem
+import com.tvbox.app.data.ShortVideoPlatform
 import com.tvbox.app.data.ShortVideoPlay
 import com.tvbox.app.data.ShortVideoRepository
 import com.tvbox.app.data.XhsLoginStatus
@@ -32,6 +33,7 @@ import com.tvbox.app.data.MovieDetailUpdate
 import com.tvbox.app.data.PlaybackHealthRepository
 import com.tvbox.app.data.DefaultPlatformLiveRepository
 import com.tvbox.app.data.PlatformLiveRepository
+import com.tvbox.app.data.PlatformLiveRoomStatus
 import com.tvbox.app.data.PlatformLiveFavoritesRepository
 import com.tvbox.app.data.PhoneFormServer
 import com.tvbox.app.data.PhoneFormSubmission
@@ -214,6 +216,7 @@ data class TvBoxUiState(
     val platformLiveDestination: PlatformLiveDestination = PlatformLiveDestination.Sites,
     val platformLiveSites: List<PlatformLiveSite> = emptyList(),
     val platformLiveFavorites: List<PlatformLiveRoom> = emptyList(),
+    val platformLiveFavoriteStatuses: Map<String, PlatformLiveRoomStatus> = emptyMap(),
     val platformLiveFavoriteError: String? = null,
     val platformLivePlayerReturnDestination: PlatformLiveDestination = PlatformLiveDestination.Rooms,
     val platformLiveSelectedSite: PlatformLiveSite? = null,
@@ -241,6 +244,7 @@ data class TvBoxUiState(
     val bilibiliLoginSwitching: Boolean = false, // 已登录时扫码换号：扫码成功才替换，关掉弹框保持原账号
     // 短视频：先选来源（小红书 / 抖音），目前只实现了小红书
     val shortVideoSourceSelected: Boolean = false,
+    val shortVideoPlatform: ShortVideoPlatform = ShortVideoPlatform.Xiaohongshu,
     val xhsLogin: XhsLoginStatus? = null, // null：还没查到
     val xhsLoginError: String? = null,
     val xhsLoginDialogVisible: Boolean = false,
@@ -742,15 +746,37 @@ class TvBoxViewModel(
         }
     }
 
-    /** 进入短视频的来源选择页（小红书 / 抖音）。 */
+    /** 进入短视频的来源选择页（哔哩哔哩 / 小红书 / 抖音）。 */
     fun openShortVideo() {
         _state.update { it.copy(screen = TvScreen.ShortVideo, shortVideoSourceSelected = false, shortVideoError = null) }
         refreshXhsLoginStatus() // 平台选择页显示当前登录的账号
+        refreshBilibiliLoginStatus()
     }
 
-    fun openXhsShortVideo() {
-        _state.update { it.copy(shortVideoSourceSelected = true, shortVideoError = null) }
-        refreshXhsLoginStatus(loadFeedIfLoggedIn = true)
+    fun openShortVideoPlatform(platform: ShortVideoPlatform) {
+        if (!platform.enabled) return
+        shortVideoFeedJob?.cancel()
+        shortVideoPlayJob?.cancel()
+        shortVideoCommentsJob?.cancel()
+        shortVideoPlayCache.clear()
+        _state.update {
+            it.copy(
+                shortVideoSourceSelected = true,
+                shortVideoPlatform = platform,
+                shortVideos = emptyList(),
+                shortVideoIndex = 0,
+                shortVideoCursor = "",
+                shortVideoPlay = null,
+                shortVideoError = null,
+                shortVideoCommentsVisible = false,
+                shortVideoComments = emptyList(),
+            )
+        }
+        if (platform.requiresLoginForFeed) {
+            refreshXhsLoginStatus(loadFeedIfLoggedIn = true)
+        } else {
+            loadMoreShortVideos()
+        }
     }
 
     private fun refreshXhsLoginStatus(loadFeedIfLoggedIn: Boolean = false) {
@@ -769,9 +795,10 @@ class TvBoxViewModel(
     fun loadMoreShortVideos() {
         if (shortVideoFeedJob?.isActive == true) return
         val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val platform = _state.value.shortVideoPlatform
         _state.update { it.copy(shortVideoLoading = true, shortVideoError = null) }
         shortVideoFeedJob = viewModelScope.launch {
-            runCatching { shortVideoRepository.feed(serviceUrl, _state.value.shortVideoCursor) }
+            runCatching { shortVideoRepository.feed(serviceUrl, _state.value.shortVideoCursor, platform) }
                 .onSuccess { page ->
                     val wasEmpty = _state.value.shortVideos.isEmpty()
                     _state.update { state ->
@@ -825,17 +852,20 @@ class TvBoxViewModel(
         val item = state.shortVideos.getOrNull(state.shortVideoIndex) ?: return
         val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
         shortVideoPlayJob?.cancel()
+        val platform = state.shortVideoPlatform
         shortVideoPlayCache[item.id]?.let { cached ->
             _state.update { it.copy(shortVideoPlay = cached) }
+            reportShortVideoHistory(item, platform)
             prefetchShortVideo(state.shortVideoIndex + 1)
             return
         }
         shortVideoPlayJob = viewModelScope.launch {
-            runCatching { shortVideoRepository.play(serviceUrl, item) }
+            runCatching { shortVideoRepository.play(serviceUrl, item, platform) }
                 .onSuccess { play ->
                     shortVideoPlayCache[item.id] = play
                     if (_state.value.shortVideos.getOrNull(_state.value.shortVideoIndex)?.id == item.id) {
                         _state.update { it.copy(shortVideoPlay = play, shortVideoError = null) }
+                        reportShortVideoHistory(item, platform)
                     }
                     prefetchShortVideo(_state.value.shortVideoIndex + 1)
                 }
@@ -846,12 +876,21 @@ class TvBoxViewModel(
         }
     }
 
+    private fun reportShortVideoHistory(item: ShortVideoItem, platform: ShortVideoPlatform) {
+        if (!platform.supportsHistoryReport) return
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        viewModelScope.launch {
+            runCatching { shortVideoRepository.reportHistory(serviceUrl, item, platform) }
+        }
+    }
+
     private fun prefetchShortVideo(index: Int) {
         val item = _state.value.shortVideos.getOrNull(index) ?: return
         if (item.id in shortVideoPlayCache) return
         val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val platform = _state.value.shortVideoPlatform
         viewModelScope.launch {
-            runCatching { shortVideoRepository.play(serviceUrl, item) }
+            runCatching { shortVideoRepository.play(serviceUrl, item, platform) }
                 .onSuccess { shortVideoPlayCache[item.id] = it }
         }
     }
@@ -883,8 +922,9 @@ class TvBoxViewModel(
         if (state.shortVideoComments.isNotEmpty() && !state.shortVideoCommentsHasMore) return
         val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
         _state.update { it.copy(shortVideoCommentsLoading = true, shortVideoCommentsError = null) }
+        val platform = state.shortVideoPlatform
         shortVideoCommentsJob = viewModelScope.launch {
-            runCatching { shortVideoRepository.comments(serviceUrl, item, state.shortVideoCommentsCursor) }
+            runCatching { shortVideoRepository.comments(serviceUrl, item, state.shortVideoCommentsCursor, platform) }
                 .onSuccess { page ->
                     _state.update {
                         if (it.shortVideos.getOrNull(it.shortVideoIndex)?.id != item.id) it else it.copy(
@@ -908,8 +948,40 @@ class TvBoxViewModel(
     /** 黄键：收藏或取消。 */
     fun toggleShortVideoCollect() = toggleShortVideoInteract(collect = true)
 
+    /** 长按红键：平台支持时触发一键三连（点赞 + 投币 + 收藏），否则降级为点赞。 */
+    fun tripleShortVideo() {
+        val state = _state.value
+        val platform = state.shortVideoPlatform
+        if (!platform.supportsTriple) {
+            toggleShortVideoLike()
+            return
+        }
+        val item = state.shortVideos.getOrNull(state.shortVideoIndex) ?: return
+        val play = state.shortVideoPlay ?: return
+        val updated = play.copy(
+            liked = true,
+            collected = true,
+            likedCount = if (play.liked) play.likedCount else adjustCount(play.likedCount, 1),
+            collectedCount = if (play.collected) play.collectedCount else adjustCount(play.collectedCount, 1),
+        )
+        shortVideoPlayCache[item.id] = updated
+        _state.update { it.copy(shortVideoPlay = updated, shortVideoError = null) }
+        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        viewModelScope.launch {
+            runCatching { shortVideoRepository.interact(serviceUrl, item, "triple", platform) }
+                .onFailure { error ->
+                    shortVideoPlayCache[item.id] = play
+                    _state.update {
+                        if (it.shortVideos.getOrNull(it.shortVideoIndex)?.id != item.id) it
+                        else it.copy(shortVideoPlay = play, shortVideoError = error.userMessage())
+                    }
+                }
+        }
+    }
+
     private fun toggleShortVideoInteract(collect: Boolean) {
         val state = _state.value
+        val platform = state.shortVideoPlatform
         val item = state.shortVideos.getOrNull(state.shortVideoIndex) ?: return
         val play = state.shortVideoPlay ?: return
         val on = if (collect) !play.collected else !play.liked
@@ -919,7 +991,7 @@ class TvBoxViewModel(
             play.copy(liked = on, likedCount = adjustCount(play.likedCount, if (on) 1 else -1))
         }
         shortVideoPlayCache[item.id] = updated
-        _state.update { it.copy(shortVideoPlay = updated) }
+        _state.update { it.copy(shortVideoPlay = updated, shortVideoError = null) }
         val action = when {
             collect && on -> "collect"
             collect -> "uncollect"
@@ -928,7 +1000,7 @@ class TvBoxViewModel(
         }
         val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
         viewModelScope.launch {
-            runCatching { shortVideoRepository.interact(serviceUrl, item.id, action) }
+            runCatching { shortVideoRepository.interact(serviceUrl, item, action, platform) }
                 .onFailure { error ->
                     shortVideoPlayCache[item.id] = play
                     _state.update {
@@ -2692,7 +2764,7 @@ class TvBoxViewModel(
             it.copy(
                 screen = TvScreen.PlatformLive,
                 platformLiveDestination = PlatformLiveDestination.Favorites,
-                platformLiveRooms = it.platformLiveFavorites,
+                platformLiveRooms = sortFavoriteRooms(it.platformLiveFavorites, it.platformLiveFavoriteStatuses),
                 platformLiveRoomQuery = "",
                 platformLiveRoomIndex = 0,
                 platformLiveLoading = false,
@@ -2700,6 +2772,53 @@ class TvBoxViewModel(
                 platformLiveError = null,
                 platformLiveStream = null,
             )
+        }
+        refreshPlatformLiveFavoriteStatuses()
+    }
+
+    private fun refreshPlatformLiveFavoriteStatuses() {
+        val serviceUrl = platformLiveServiceUrl
+        val favorites = _state.value.platformLiveFavorites
+        if (serviceUrl.isBlank() || favorites.isEmpty()) return
+        platformLiveJob?.cancel()
+        platformLiveJob = viewModelScope.launch {
+            val statuses = runCatching { platformLiveRepository.getRoomStatuses(serviceUrl, favorites) }
+                .getOrNull() ?: return@launch
+            currentCoroutineContext().ensureActive()
+            _state.update { current ->
+                val merged = current.platformLiveFavoriteStatuses + statuses
+                val updatedRooms = if (current.platformLiveDestination == PlatformLiveDestination.Favorites) {
+                    sortFavoriteRooms(current.platformLiveFavorites, merged)
+                } else {
+                    current.platformLiveRooms
+                }
+                current.copy(
+                    platformLiveFavoriteStatuses = merged,
+                    platformLiveRooms = updatedRooms,
+                )
+            }
+        }
+    }
+
+    private fun sortFavoriteRooms(
+        favorites: List<PlatformLiveRoom>,
+        statuses: Map<String, PlatformLiveRoomStatus>,
+    ): List<PlatformLiveRoom> {
+        val enriched = favorites.map { room ->
+            val st = statuses[room.id] ?: return@map room
+            room.copy(
+                title = st.title.ifBlank { room.title },
+                anchor = st.anchor.ifBlank { room.anchor },
+                cover = st.cover.ifBlank { room.cover },
+                online = if (st.live == true && st.online > 0) st.online else if (st.live == false) 0 else room.online,
+            )
+        }
+        return enriched.sortedBy { room ->
+            when (statuses[room.id]?.live) {
+                true -> 0
+                null -> 1
+                false -> 2
+            }
         }
     }
 
@@ -3030,6 +3149,9 @@ class TvBoxViewModel(
                 if (current.shortVideoCommentsVisible) {
                     closeShortVideoComments()
                 } else if (current.shortVideoSourceSelected) {
+                    shortVideoFeedJob?.cancel()
+                    shortVideoPlayJob?.cancel()
+                    shortVideoCommentsJob?.cancel()
                     _state.update { it.copy(shortVideoSourceSelected = false, xhsLoginDialogVisible = false) }
                 } else {
                     _state.update { it.copy(screen = TvScreen.Home) }

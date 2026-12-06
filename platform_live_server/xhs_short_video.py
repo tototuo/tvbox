@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from platform_common import PlatformResolverError
+from short_video_base import ShortVideoProvider, SingleQueryFn
 
 DEFAULT_SPIDER_PATH = Path.home() / "Software" / "spider_xhs"
 HOMEFEED_CATEGORY = "homefeed_recommend"
@@ -30,7 +31,7 @@ PLAY_HEADERS = {
 }
 
 
-class XhsShortVideo:
+class XhsShortVideo(ShortVideoProvider):
     def __init__(self, cookie_path: Path, spider_path: Path | None = None):
         self.cookie_path = cookie_path
         self.spider_path = Path(os.environ.get("TVBOX_SPIDER_XHS_PATH") or spider_path or DEFAULT_SPIDER_PATH).expanduser()
@@ -204,7 +205,7 @@ class XhsShortVideo:
                 "hasMore": bool(data.get("has_more")),
             }
 
-    def interact(self, note_id: str, action: str) -> dict[str, object]:
+    def interact(self, note_id: str, action: str, token: str = "") -> dict[str, object]:
         """点赞 / 取消点赞 / 收藏 / 取消收藏。Spider_XHS 没有这几个写接口，用它的通用签名自己发。"""
         api, data = INTERACT_APIS[action](note_id) if action in INTERACT_APIS else (None, None)
         if api is None:
@@ -220,6 +221,23 @@ class XhsShortVideo:
             if not result.get("success"):
                 raise PlatformResolverError(f"小红书操作失败：{result.get('msg') or result.get('code')}")
             return {"ok": True, "action": action}
+
+    def dispatch(
+        self,
+        action: str,
+        query: dict[str, list[str]],
+        single_query: SingleQueryFn,
+    ) -> dict[str, object]:
+        if action == "login/status":
+            return self.status()
+        if action == "login/qrcode":
+            return self.generate()
+        if action == "login/poll":
+            return self.poll(single_query(query, "key"))
+        if action == "login/logout":
+            self.logout()
+            return {"loggedIn": False}
+        return super().dispatch(action, query, single_query)
 
 
 INTERACT_APIS = {

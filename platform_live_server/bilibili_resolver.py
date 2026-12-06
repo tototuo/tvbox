@@ -279,6 +279,22 @@ class BilibiliResolver:
             "urls": urls,
         }
 
+    def get_room_status(self, room_input: str) -> dict[str, object]:
+        room_id = self._parse_room_id(room_input)
+        payload = self._get_json(
+            "https://api.live.bilibili.com/room/v1/Room/get_info",
+            params={"room_id": room_id},
+        )
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return {"live": None}
+        return {
+            "live": positive_int(data.get("live_status")) == 1,
+            "title": text(data.get("title")),
+            "cover": text(data.get("user_cover") or data.get("keyframe")),
+            "online": positive_int(data.get("online")),
+        }
+
     def _cookie_value(self, key: str) -> str:
         prefix = f"{key}="
         for part in self.cookie.split(";"):
