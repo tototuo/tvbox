@@ -242,6 +242,54 @@ class BilibiliResolver:
             headers={"Referer": f"https://live.bilibili.com/{room_id}", "User-Agent": USER_AGENT},
         )
 
+    def get_danmaku_info(self, room_input: str) -> dict[str, object]:
+        room_id = self._parse_room_id(room_input)
+        room_info = self._get_room_info(room_id)
+        room = room_info.get("room_info") if isinstance(room_info, dict) else None
+        real_room_id = positive_int(room.get("room_id") if isinstance(room, dict) else None) or positive_int(room_id)
+        payload = self._signed_get(
+            "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo",
+            {"id": real_room_id, "type": 0},
+        )
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            raise PlatformResolverError("B站未返回弹幕配置")
+        token = text(data.get("token"))
+        host_list = data.get("host_list") if isinstance(data.get("host_list"), list) else []
+        urls: list[str] = []
+        for item in host_list:
+            if not isinstance(item, dict):
+                continue
+            host = text(item.get("host"))
+            port = positive_int(item.get("wss_port")) or 443
+            if host:
+                urls.append(f"wss://{host}:{port}/sub")
+        if not urls:
+            urls.append("wss://broadcastlv.chat.bilibili.com:443/sub")
+        uid = self._cookie_int("DedeUserID")
+        buvid = self._cookie_value("buvid3")
+        if not buvid:
+            buvid, _ = self._get_buvid()
+        return {
+            "site": self.site_id,
+            "roomId": str(real_room_id),
+            "uid": uid,
+            "buvid": buvid,
+            "token": token,
+            "urls": urls,
+        }
+
+    def _cookie_value(self, key: str) -> str:
+        prefix = f"{key}="
+        for part in self.cookie.split(";"):
+            item = part.strip()
+            if item.startswith(prefix):
+                return item[len(prefix):].strip()
+        return ""
+
+    def _cookie_int(self, key: str) -> int:
+        return positive_int(self._cookie_value(key))
+
     def _get_room_info(self, room_id: str) -> dict:
         try:
             payload = self._signed_get(

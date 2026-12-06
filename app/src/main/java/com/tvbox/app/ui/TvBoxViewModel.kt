@@ -1524,6 +1524,14 @@ class TvBoxViewModel(
         _state.update { it.copy(appSettings = settings, aiError = null) }
     }
 
+    fun togglePlatformLiveDanmaku() {
+        val updated = _state.value.appSettings.copy(
+            platformLiveDanmakuEnabled = !_state.value.appSettings.platformLiveDanmakuEnabled,
+        )
+        _state.update { it.copy(appSettings = updated) }
+        saveSettings(updated)
+    }
+
     fun openAiConfigDialog() {
         closeAiConfigDialog(stopOnly = true)
         val current = _state.value.appSettings

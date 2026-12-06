@@ -16,6 +16,8 @@ data class AppSettings(
     val playbackAgentAutoSwitchEnabled: Boolean = true,
     // 电视直播切到某个频道时：true 从上次播放成功的线路开始，false 总是从线路 1 开始
     val liveStartFromRememberedLine: Boolean = true,
+    // 平台直播弹幕开关（目前支持斗鱼；播放页按菜单键切换）
+    val platformLiveDanmakuEnabled: Boolean = true,
     val videoScaleMode: VideoScaleMode = VideoScaleMode.Fit,
     val deviceMode: DeviceMode = DeviceMode.Television,
     val defaultIntroSkipSeconds: Int = 0,

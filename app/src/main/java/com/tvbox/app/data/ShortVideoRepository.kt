@@ -94,6 +94,7 @@ private data class ShortVideoError(val error: String = "")
 
 class DefaultShortVideoRepository : ShortVideoRepository {
     private val client = OkHttpClient.Builder()
+        .preferIpv4()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS) // 服务端申请二维码 / 拉推荐流要算签名，几秒到十几秒
         .build()

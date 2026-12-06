@@ -48,6 +48,7 @@ internal fun String.isAiModelId() = length in 1..256 && this == trim() && none(C
 internal data class AiModelListResult(val models: List<String> = emptyList(), val error: String? = null)
 
 private val aiModelClient = OkHttpClient.Builder()
+    .preferIpv4()
     .callTimeout(10, TimeUnit.SECONDS)
     .followRedirects(false)
     .followSslRedirects(false)

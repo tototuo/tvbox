@@ -71,6 +71,7 @@ data class PlatformLiveCategoryTree(
 
 class DefaultPlatformLiveRepository : PlatformLiveRepository {
     private val client = OkHttpClient.Builder()
+        .preferIpv4()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()

@@ -35,6 +35,7 @@ object MacCmsNetwork {
     }
 
     private val client = OkHttpClient.Builder()
+        .preferIpv4()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)

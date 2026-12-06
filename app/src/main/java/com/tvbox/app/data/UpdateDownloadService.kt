@@ -41,7 +41,7 @@ class UpdateDownloadService : Service() {
     private var job: Job? = null
     private var activePath: String? = null
     private var activeStartId = 0
-    private val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
+    private val client = OkHttpClient.Builder().preferIpv4().connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS).callTimeout(10, TimeUnit.MINUTES).build()
 
     override fun onBind(intent: Intent?): IBinder? = null

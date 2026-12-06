@@ -168,6 +168,7 @@ private data class ChatMessage(
 )
 
 private val defaultAiClient = OkHttpClient.Builder()
+    .preferIpv4()
     .connectTimeout(30, TimeUnit.SECONDS)
     .readTimeout(45, TimeUnit.SECONDS)
     .writeTimeout(20, TimeUnit.SECONDS)

@@ -239,6 +239,7 @@ private val doubanJson = Json {
 }
 
 private val defaultDoubanClient = OkHttpClient.Builder()
+    .preferIpv4()
     .connectTimeout(10, TimeUnit.SECONDS)
     .readTimeout(10, TimeUnit.SECONDS)
     .writeTimeout(10, TimeUnit.SECONDS)

@@ -140,6 +140,7 @@ internal fun videoSourceCatalogRepository(context: Context): VideoSourceCatalogR
         X509EncodedKeySpec(Base64.getDecoder().decode(CATALOG_PUBLIC_KEY)),
     )
     val client = OkHttpClient.Builder()
+        .preferIpv4()
         .callTimeout(6, TimeUnit.SECONDS)
         .followRedirects(false)
         .build()

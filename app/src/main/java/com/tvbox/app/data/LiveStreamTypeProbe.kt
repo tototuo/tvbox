@@ -22,6 +22,7 @@ object LiveStreamTypeProbe {
     private const val RETRY_DELAY_MS = 400L
 
     private val client = OkHttpClient.Builder()
+        .preferIpv4()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.SECONDS)
         .followRedirects(true)

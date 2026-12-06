@@ -31,7 +31,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collect
+import coil.Coil
+import coil.ImageLoader
 import com.tvbox.app.data.DefaultAppUpdateRepository
+import com.tvbox.app.data.preferIpv4
+import okhttp3.OkHttpClient
 import com.tvbox.app.data.videoSourceCatalogRepository
 import com.tvbox.app.data.LocalTvSourceFileReader
 import com.tvbox.app.data.DefaultDoubanHotRepository
@@ -91,6 +95,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Coil.setImageLoader {
+            ImageLoader.Builder(applicationContext)
+                .okHttpClient { OkHttpClient.Builder().preferIpv4().build() }
+                .build()
+        }
         pendingExportApkPath = savedInstanceState?.getString("pendingExportApk")
         pendingInstallPermissionAction = savedInstanceState?.getString("pendingUpdateApk")
             ?.let { InstallPermissionAction.InstallDownloadedApk(it) }

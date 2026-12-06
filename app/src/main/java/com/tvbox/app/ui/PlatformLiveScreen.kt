@@ -618,6 +618,15 @@ private fun PlatformLivePlayerScreen(
                         showBadge()
                         true
                     }
+                    AndroidKeyEvent.KEYCODE_MENU -> {
+                        if (supportsLiveDanmaku(room.site)) {
+                            actions.togglePlatformLiveDanmaku()
+                            showBadge()
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     AndroidKeyEvent.KEYCODE_DPAD_CENTER,
                     AndroidKeyEvent.KEYCODE_ENTER,
                     AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
@@ -649,6 +658,11 @@ private fun PlatformLivePlayerScreen(
                 update = { it.player = player },
                 modifier = Modifier.fillMaxSize(),
             )
+            LiveDanmakuOverlay(
+                site = room.site,
+                roomId = room.roomId,
+                enabled = state.appSettings.platformLiveDanmakuEnabled,
+            )
         }
         if (session.interrupted && player != null) {
             ControlButton("继续播放", {
@@ -661,6 +675,11 @@ private fun PlatformLivePlayerScreen(
                 room = room,
                 stream = stream,
                 error = state.platformLiveError ?: playbackError,
+                danmakuEnabled = if (supportsLiveDanmaku(room.site)) {
+                    state.appSettings.platformLiveDanmakuEnabled
+                } else {
+                    null
+                },
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(28.dp),
@@ -684,6 +703,7 @@ private fun PlatformLivePlayerBadge(
     room: PlatformLiveRoom,
     stream: ResolvedPlatformLiveStream?,
     error: String?,
+    danmakuEnabled: Boolean? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -713,8 +733,11 @@ private fun PlatformLivePlayerBadge(
             )
         }
         stream?.let {
+            val danmakuHint = danmakuEnabled?.let { on ->
+                if (on) " / 弹幕：开（菜单键）" else " / 弹幕：关（菜单键）"
+            }.orEmpty()
             Text(
-                text = "${it.quality} / ${it.protocol.uppercase()} / ${it.activeCandidate.cdn} ${it.activeCandidateIndex + 1}/${it.candidates.size}",
+                text = "${it.quality} / ${it.protocol.uppercase()} / ${it.activeCandidate.cdn} ${it.activeCandidateIndex + 1}/${it.candidates.size}$danmakuHint",
                 modifier = Modifier.padding(top = 2.dp),
                 color = Color.LightGray,
                 style = MaterialTheme.typography.bodySmall,
@@ -761,9 +784,13 @@ private fun bilibiliLoginStatusLine(login: BilibiliLoginStatus?, error: String?)
     }
 }
 
+private fun supportsLiveDanmaku(site: String): Boolean =
+    site.lowercase() in setOf("douyu", "bilibili", "huya")
+
 private val PLATFORM_LIVE_PLAYER_KEYS = setOf(
     AndroidKeyEvent.KEYCODE_DPAD_LEFT,
     AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
     AndroidKeyEvent.KEYCODE_DPAD_UP,
     AndroidKeyEvent.KEYCODE_DPAD_DOWN,
+    AndroidKeyEvent.KEYCODE_MENU,
 )

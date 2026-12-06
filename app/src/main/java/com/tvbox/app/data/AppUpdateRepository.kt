@@ -48,6 +48,7 @@ class DefaultAppUpdateRepository(
         encodeDefaults = true
     }
     private val client = OkHttpClient.Builder()
+        .preferIpv4()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
