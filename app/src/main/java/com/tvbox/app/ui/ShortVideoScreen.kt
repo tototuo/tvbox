@@ -350,6 +350,10 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var paused by remember { mutableStateOf(false) }
+    val session = rememberPlaybackSession()
+    BindPlaybackSession(session, player) {
+        paused = true
+    }
     var seekHint by remember { mutableStateOf("") }
     var seekHintCount by remember { mutableIntStateOf(0) }
     var hintVisible by remember { mutableStateOf(true) }
@@ -451,7 +455,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) actions.switchShortVideo(1)
+                if (playbackState == Player.STATE_ENDED && session.canPlay) actions.switchShortVideo(1)
             }
         }
         player.addListener(listener)
@@ -465,10 +469,11 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             player.stop()
             return@LaunchedEffect
         }
-        paused = false
         player.setMediaItem(MediaItem.fromUri(play.url))
         player.prepare()
-        player.play()
+        session.play(player)
+        if (!session.canPlay) session.preparePlayback(player)
+        paused = !player.playWhenReady
     }
     LaunchedEffect(player) {
         while (true) {
@@ -523,7 +528,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     }
 
     fun togglePlayPause() {
-        if (player.playWhenReady) player.pause() else player.play()
+        if (player.playWhenReady) session.pause(player) else session.play(player)
         paused = !player.playWhenReady
         showInfo()
     }
@@ -662,9 +667,9 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                     }
                     AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, AndroidKeyEvent.KEYCODE_MEDIA_PLAY, AndroidKeyEvent.KEYCODE_MEDIA_PAUSE -> {
                         when (code) {
-                            AndroidKeyEvent.KEYCODE_MEDIA_PLAY -> player.play()
-                            AndroidKeyEvent.KEYCODE_MEDIA_PAUSE -> player.pause()
-                            else -> if (player.playWhenReady) player.pause() else player.play()
+                            AndroidKeyEvent.KEYCODE_MEDIA_PLAY -> session.play(player)
+                            AndroidKeyEvent.KEYCODE_MEDIA_PAUSE -> session.pause(player)
+                            else -> if (player.playWhenReady) session.pause(player) else session.play(player)
                         }
                         paused = !player.playWhenReady
                         showInfo()
