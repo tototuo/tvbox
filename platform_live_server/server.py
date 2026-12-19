@@ -37,6 +37,7 @@ import tvbox_live_sync
 from bilibili_login import BilibiliLogin
 from bilibili_short_video import BilibiliShortVideo
 from short_video_base import ShortVideoProvider
+from tv_remote import REMOTE_HTML, TvRemoteController
 from xhs_live_resolver import XhsLiveResolver
 from xhs_short_video import XhsShortVideo
 from bilibili_resolver import BilibiliResolver
@@ -310,6 +311,7 @@ class LiveService:
         }
 
         self.live_sync = LiveSyncRunner.from_config(LIVE_SYNC_CONFIG_PATH)
+        self.tv_remote = TvRemoteController()
         self.xhs = XhsShortVideo(XHS_COOKIE_PATH)
         self.bili_video = BilibiliShortVideo(BILIBILI_COOKIE_PATH, timeout_seconds=request_timeout_seconds)
         self.douyin_video = DouyinShortVideo(
@@ -526,6 +528,41 @@ def create_handler(service: LiveService):
                         HTTPStatus.OK,
                         {"status": "ok", "service": SERVICE_NAME, "version": SERVICE_VERSION},
                     )
+                    return
+                if request.path in ("/remote", "/remote/"):
+                    payload = REMOTE_HTML.encode("utf-8")
+                    self.send_response(int(HTTPStatus.OK))
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                if request.path == "/v1/remote/status":
+                    refresh = query.get("refresh", [""])[0].lower() in {"1", "true"}
+                    self._write_json(HTTPStatus.OK, service.tv_remote.status(force_reconnect=refresh))
+                    return
+                if request.path == "/v1/remote/key":
+                    key_name = self._single_query(query, "key")
+                    long_press = query.get("long", [""])[0].lower() in {"1", "true"}
+                    try:
+                        self._write_json(HTTPStatus.OK, service.tv_remote.send_key(key_name, long_press=long_press))
+                    except (ValueError, RuntimeError) as error:
+                        self._write_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(error)})
+                    return
+                if request.path == "/v1/remote/launch":
+                    app_id = self._single_query(query, "app")
+                    try:
+                        self._write_json(HTTPStatus.OK, service.tv_remote.launch_app(app_id))
+                    except (ValueError, RuntimeError) as error:
+                        self._write_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(error)})
+                    return
+                if request.path == "/v1/remote/text":
+                    text_val = self._single_query(query, "text")
+                    try:
+                        self._write_json(HTTPStatus.OK, service.tv_remote.send_text(text_val))
+                    except (ValueError, RuntimeError) as error:
+                        self._write_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(error)})
                     return
                 if request.path == "/v1/live/catalog":
                     self._write_json(
