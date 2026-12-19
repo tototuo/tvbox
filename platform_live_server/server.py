@@ -542,6 +542,13 @@ def create_handler(service: LiveService):
                     refresh = query.get("refresh", [""])[0].lower() in {"1", "true"}
                     self._write_json(HTTPStatus.OK, service.tv_remote.status(force_reconnect=refresh))
                     return
+                if request.path == "/v1/remote/config":
+                    ip_val = self._single_query(query, "ip")
+                    try:
+                        self._write_json(HTTPStatus.OK, service.tv_remote.set_configured_ip(ip_val))
+                    except (ValueError, RuntimeError) as error:
+                        self._write_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(error)})
+                    return
                 if request.path == "/v1/remote/key":
                     key_name = self._single_query(query, "key")
                     long_press = query.get("long", [""])[0].lower() in {"1", "true"}

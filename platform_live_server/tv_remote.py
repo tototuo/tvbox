@@ -10,10 +10,13 @@ import socket
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 DEFAULT_TV_MAC = os.environ.get("TVBOX_REMOTE_TV_MAC", "64:ff:0a:51:04:95").strip().lower()
 DEFAULT_TV_PORT = 5555
+DEFAULT_IP_CONFIG_PATH = Path(__file__).resolve().parent / "tv_remote_ip.txt"
+_IPV4_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 
 # 严格白名单：只允许发送预定义的 Android KeyEvent，绝不拼接任意 shell 命令
 KEY_MAP: dict[str, int] = {
@@ -64,17 +67,48 @@ def normalize_mac(mac: str) -> str:
 class TvRemoteController:
     """管理 Mac mini 到索尼电视的纯 Python ADB 连接（adb-shell），自动应对 DHCP 换 IP。"""
 
-    def __init__(self, tv_mac: str = DEFAULT_TV_MAC, adb_bin: str | None = None) -> None:
+    def __init__(
+        self,
+        tv_mac: str = DEFAULT_TV_MAC,
+        adb_bin: str | None = None,
+        ip_config_path: Path = DEFAULT_IP_CONFIG_PATH,
+    ) -> None:
         self.tv_mac = normalize_mac(tv_mac)
         self.adb_bin = adb_bin or shutil.which("adb") or "/opt/homebrew/bin/adb"
+        self.ip_config_path = ip_config_path
         self._lock = threading.Lock()
-        self._tv_ip: str = ""
+        self._configured_ip: str = self._load_configured_ip()
+        self._tv_ip: str = self._configured_ip
         self._device: Any = None
         self._connected: bool = False
         self._last_error: str = ""
         self._last_check: float = 0.0
         self._idle_timer: threading.Timer | None = None
         self._idle_timeout_s: float = 30.0
+
+    def _load_configured_ip(self) -> str:
+        try:
+            raw = self.ip_config_path.read_text(encoding="utf-8").strip()
+            return raw if _IPV4_RE.match(raw) else ""
+        except Exception:
+            return ""
+
+    def set_configured_ip(self, raw_ip: str) -> dict[str, Any]:
+        cleaned = raw_ip.strip()
+        if cleaned and not _IPV4_RE.match(cleaned):
+            raise ValueError("请输入合法的 IPv4 地址（例如 192.168.1.11），或留空恢复自动扫描")
+        with self._lock:
+            self._configured_ip = cleaned
+            self._tv_ip = cleaned
+            self._close_device()
+            try:
+                if cleaned:
+                    self.ip_config_path.write_text(cleaned + "\n", encoding="utf-8")
+                elif self.ip_config_path.exists():
+                    self.ip_config_path.unlink()
+            except Exception:
+                pass
+        return self.status(force_reconnect=True)
 
     def _run(self, args: list[str], timeout: float = 4.0) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -187,7 +221,7 @@ class TvRemoteController:
     def _ensure_device(self, force: bool = False) -> Any:
         if not force and self._connected and self._device is not None and self._device.available:
             return self._device
-        ip = self._tv_ip if (not force and self._tv_ip) else self._discover_tv_ip()
+        ip = self._configured_ip or (self._tv_ip if (not force and self._tv_ip) else self._discover_tv_ip())
         if not ip:
             self._close_device()
             self._last_error = "局域网未找到电视（可能已断电或不在同一网段）"
@@ -223,6 +257,8 @@ class TvRemoteController:
         return {
             "connected": self._connected,
             "ip": self._tv_ip,
+            "configuredIp": self._configured_ip,
+            "idleTimeoutSeconds": int(self._idle_timeout_s),
             "mac": self.tv_mac,
             "error": self._last_error,
             "apps": [{"id": k, "name": v[1]} for k, v in APP_PACKAGES.items()],
@@ -299,8 +335,9 @@ REMOTE_HTML = """<!DOCTYPE html>
     background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 10px 14px;
   }
   .status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: #64748b; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #64748b; flex-shrink: 0; }
   .dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(34,197,94,0.6); }
+  .dot.idle { background: #f59e0b; box-shadow: 0 0 6px rgba(245,158,11,0.5); }
   .dot.off { background: var(--danger); }
   .top-actions { display: flex; gap: 8px; }
   button {
@@ -381,6 +418,7 @@ REMOTE_HTML = """<!DOCTYPE html>
       <span id="statusText">连接中...</span>
     </div>
     <div class="top-actions">
+      <button class="mini-btn" onclick="editIp()">IP</button>
       <button class="mini-btn" onclick="refreshStatus(true)">重连</button>
       <button class="mini-btn power-btn" onclick="confirmPower()">电源</button>
     </div>
@@ -434,6 +472,10 @@ const statusText = document.getElementById('statusText');
 const toastEl = document.getElementById('toast');
 const txtInput = document.getElementById('txt');
 let toastTimer = null;
+let idleTimer = null;
+let currentIp = '';
+let configuredIp = '';
+let idleTimeoutMs = 30000;
 
 function toast(msg) {
   toastEl.textContent = msg;
@@ -442,21 +484,57 @@ function toast(msg) {
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1500);
 }
 
+function markActive() {
+  if (!currentIp) return;
+  dot.className = 'dot on';
+  statusText.textContent = '已连接 · ' + currentIp;
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    dot.className = 'dot idle';
+    statusText.textContent = '待机 · ' + currentIp + '（按键自动连）';
+  }, idleTimeoutMs);
+}
+
+function applyStatus(d) {
+  currentIp = d.ip || '';
+  configuredIp = d.configuredIp || '';
+  if (d.idleTimeoutSeconds) idleTimeoutMs = d.idleTimeoutSeconds * 1000;
+  if (d.connected) {
+    markActive();
+  } else {
+    clearTimeout(idleTimer);
+    dot.className = 'dot off';
+    statusText.textContent = d.error || '未连接电视';
+  }
+}
+
 async function refreshStatus(force = false) {
   statusText.textContent = force ? '正在重连...' : '连接中...';
   try {
     const r = await fetch('/v1/remote/status' + (force ? '?refresh=1' : ''));
-    const d = await r.json();
-    if (d.connected) {
-      dot.className = 'dot on';
-      statusText.textContent = '已连接 · ' + d.ip;
-    } else {
-      dot.className = 'dot off';
-      statusText.textContent = d.error || '未连接电视';
-    }
+    applyStatus(await r.json());
   } catch (e) {
+    clearTimeout(idleTimer);
     dot.className = 'dot off';
     statusText.textContent = '服务不可达';
+  }
+}
+
+async function editIp() {
+  const input = prompt('设置电视 IP（留空则自动扫描局域网）：', configuredIp || currentIp || '192.168.1.');
+  if (input === null) return;
+  statusText.textContent = '正在应用 IP...';
+  try {
+    const r = await fetch('/v1/remote/config?ip=' + encodeURIComponent(input.trim()));
+    const d = await r.json();
+    if (!r.ok) {
+      toast(d.error || 'IP 格式无效');
+      return;
+    }
+    applyStatus(d);
+    toast(d.configuredIp ? '已保存 IP：' + d.configuredIp : '已恢复自动扫描');
+  } catch (e) {
+    toast('设置失败');
   }
 }
 
@@ -464,7 +542,9 @@ async function sendKey(key, longPress = false) {
   if (navigator.vibrate) navigator.vibrate(12);
   try {
     const r = await fetch('/v1/remote/key?key=' + encodeURIComponent(key) + (longPress ? '&long=1' : ''));
-    if (!r.ok) {
+    if (r.ok) {
+      markActive();
+    } else {
       const d = await r.json().catch(() => ({}));
       toast(d.error || '发送失败');
       refreshStatus(false);
@@ -480,6 +560,7 @@ async function launchApp(app) {
   try {
     const r = await fetch('/v1/remote/launch?app=' + encodeURIComponent(app));
     const d = await r.json();
+    if (r.ok && d.ok) markActive();
     toast(d.ok ? '已启动 ' + d.name : (d.error || '启动失败'));
   } catch (e) {
     toast('网络异常');
@@ -500,6 +581,7 @@ async function sendText() {
     const d = await r.json();
     if (r.ok && d.ok) {
       txtInput.value = '';
+      markActive();
       toast('已发送');
     } else {
       toast(d.error || '发送失败');
