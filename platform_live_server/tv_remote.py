@@ -53,7 +53,7 @@ KEY_MAP: dict[str, int] = {
 APP_PACKAGES: dict[str, tuple[str, str]] = {
     "tvbox": ("com.tvbox.app", "TVBox"),
     "netease": ("com.netease.cloudmusic.tv", "网易云音乐"),
-    "kodi": ("org.xbmc.kodi", "Kodi"),
+    "bili": ("com.xiaodianshi.tv.yst", "B站"),
     "settings": ("com.android.tv.settings", "电视设置"),
 }
 
@@ -428,7 +428,7 @@ REMOTE_HTML = """<!DOCTYPE html>
   <div class="apps">
     <button class="app-btn" onclick="launchApp('tvbox')">📺 TVBox</button>
     <button class="app-btn" onclick="launchApp('netease')">🎵 网易云</button>
-    <button class="app-btn" onclick="launchApp('kodi')">🎬 Kodi</button>
+    <button class="app-btn" onclick="launchApp('bili')">🅱️ B站</button>
   </div>
 
   <div class="dpad-area">
