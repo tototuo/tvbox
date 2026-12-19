@@ -353,7 +353,7 @@ REMOTE_HTML = """<!DOCTYPE html>
   .ic { width: 17px; height: 17px; display: inline-block; flex-shrink: 0; }
   .ic-sm { width: 14px; height: 14px; }
   .ic-lg { width: 22px; height: 22px; }
-  .ic-app { width: 20px; height: 20px; }
+  .app-icon { width: 24px; height: 24px; border-radius: 6px; object-fit: cover; flex-shrink: 0; }
 
   .apps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .app-btn { padding: 12px 6px; font-size: 13px; background: var(--card); }
@@ -434,26 +434,15 @@ REMOTE_HTML = """<!DOCTYPE html>
 
   <div class="apps">
     <button class="app-btn" onclick="launchApp('tvbox')">
-      <svg class="ic ic-app" viewBox="0 0 24 24" fill="none">
-        <rect x="2" y="4" width="20" height="14" rx="3" fill="#3b82f6" fill-opacity="0.2" stroke="#60a5fa" stroke-width="1.8"/>
-        <path d="M10 8.5l5 2.5-5 2.5v-5z" fill="#60a5fa"/>
-        <path d="M8 21h8" stroke="#60a5fa" stroke-width="1.8" stroke-linecap="round"/>
-      </svg>
+      <img class="app-icon" src="/remote/icons/tvbox.svg" alt="TVBox" />
       TVBox
     </button>
     <button class="app-btn" onclick="launchApp('netease')">
-      <svg class="ic ic-app" viewBox="0 0 24 24" fill="none">
-        <circle cx="12" cy="12" r="10" fill="#e11d48"/>
-        <path d="M13.5 7.2v6.6a2.3 2.3 0 1 1-1.6-2.2V9.2l4.1-.9v4.7a2.1 2.1 0 1 1-1.5-2V7.2h-1z" fill="#fff"/>
-      </svg>
+      <img class="app-icon" src="/remote/icons/netease.png" alt="网易云" />
       网易云
     </button>
     <button class="app-btn" onclick="launchApp('bili')">
-      <svg class="ic ic-app" viewBox="0 0 24 24" fill="none">
-        <path d="M8.5 4.5L10.5 7M15.5 4.5L13.5 7" stroke="#fb7185" stroke-width="1.8" stroke-linecap="round"/>
-        <rect x="3" y="7" width="18" height="13" rx="3.5" fill="#fb7185" fill-opacity="0.18" stroke="#fb7185" stroke-width="1.8"/>
-        <path d="M8.5 12v2.4M15.5 12v2.4" stroke="#fb7185" stroke-width="2.2" stroke-linecap="round"/>
-      </svg>
+      <img class="app-icon" src="/remote/icons/bili.png" alt="B站" />
       B站
     </button>
   </div>

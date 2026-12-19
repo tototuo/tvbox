@@ -538,6 +538,26 @@ def create_handler(service: LiveService):
                     self.end_headers()
                     self.wfile.write(payload)
                     return
+                if request.path.startswith("/remote/icons/"):
+                    icon_name = request.path.removeprefix("/remote/icons/")
+                    allowed = {
+                        "tvbox.svg": "image/svg+xml",
+                        "netease.png": "image/png",
+                        "bili.png": "image/png",
+                    }
+                    mime = allowed.get(icon_name)
+                    icon_path = Path(__file__).resolve().parent / "remote_icons" / icon_name
+                    if mime and icon_path.is_file():
+                        data = icon_path.read_bytes()
+                        self.send_response(int(HTTPStatus.OK))
+                        self.send_header("Content-Type", mime)
+                        self.send_header("Cache-Control", "public, max-age=86400")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                    else:
+                        self._write_json(HTTPStatus.NOT_FOUND, {"error": "图标不存在"})
+                    return
                 if request.path == "/v1/remote/status":
                     refresh = query.get("refresh", [""])[0].lower() in {"1", "true"}
                     self._write_json(HTTPStatus.OK, service.tv_remote.status(force_reconnect=refresh))
