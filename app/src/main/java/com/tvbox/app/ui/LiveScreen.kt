@@ -64,22 +64,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem
-import com.tvbox.app.data.LiveStreamTypeProbe
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
-import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
-import androidx.media3.common.C
-import androidx.media3.common.ParserException
 import androidx.media3.ui.PlayerView
-import com.tvbox.app.domain.LivePlaybackWatchdog
 import com.tvbox.app.domain.LiveChannel
-import com.tvbox.app.domain.PlaybackBufferDecision
-import com.tvbox.app.domain.PlaybackBufferMonitor
+import com.tvbox.app.domain.runLiveRecovery
 import com.tvbox.app.domain.DeviceMode
 import com.tvbox.app.ui.components.LoadingState
 import com.tvbox.app.ui.components.PageSurface
@@ -140,7 +128,7 @@ private fun LiveSourcesUnavailable(
                 textAlign = TextAlign.Center,
             )
             Text(
-                if (noSources) "默认电视源已关闭。请导入本地 M3U 文件，或添加一个订阅地址。"
+                if (noSources) "默认电视源已关闭。请导入本地频道列表，或添加订阅地址。"
                 else error ?: "请检查电视源设置后重试。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -175,8 +163,10 @@ private fun LivePlayerScreen(
     KeepScreenOnWhileVisible()
     val channels = state.liveChannels
     val currentChannel = channels[state.liveChannelIndex.coerceIn(0, channels.lastIndex)]
-    val currentLine = currentChannel.lines[state.liveLineIndex.coerceIn(0, currentChannel.lines.lastIndex)]
-    val latestLineUrl = rememberUpdatedState(currentLine.url)
+    val selectionId = state.liveSelectionId
+    var retryId by remember { mutableIntStateOf(0) }
+    var failed by remember(selectionId, retryId) { mutableStateOf(false) }
+    val retryFocus = remember { FocusRequester() }
     val latestSourceId = rememberUpdatedState(state.liveSourceId)
 
     val context = LocalContext.current
@@ -187,28 +177,17 @@ private fun LivePlayerScreen(
     val initialRequestedOrientation = remember(activity) {
         activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
     }
-    val player = remember {
-        ExoPlayer.Builder(context)
-            // 咪咕等源偶尔返回 602 / 空播放列表，默认会被当成格式错误直接判死，这里多给几次机会
-            .setMediaSourceFactory(
-                DefaultMediaSourceFactory(context).setLoadErrorHandlingPolicy(LiveLoadErrorHandlingPolicy()),
-            )
-            .build().apply {
-            playWhenReady = true
-        }
+    val decoders = remember {
+        VideoDecoders(state.appSettings.videoDecoderMode, state.appSettings.mp2AudioEnabled)
     }
+    val player = remember(context) { createLivePlayer(context, decoders) }
+    val diagnostics = requireNotNull(rememberPlaybackDiagnostics(player, decoders, isLive = true))
     val playerFocusRequester = remember { FocusRequester() }
     BindPlaybackSession(session, player)
-    val bufferMonitor = remember {
-        PlaybackBufferMonitor(
-            continuousBufferThresholdMs = LIVE_CONTINUOUS_BUFFER_THRESHOLD_MS,
-            frequentBufferWindowMs = LIVE_FREQUENT_BUFFER_WINDOW_MS,
-            frequentBufferCount = LIVE_FREQUENT_BUFFER_COUNT,
-            cumulativeBufferThresholdMs = LIVE_CUMULATIVE_BUFFER_THRESHOLD_MS,
-        )
-    }
-    val playbackWatchdog = remember { LivePlaybackWatchdog() }
     var channelListVisible by remember { mutableStateOf(false) }
+    var infoOpen by remember { mutableStateOf(false) }
+    var restoreInfoFocus by remember { mutableStateOf(false) }
+    val infoFocus = remember { FocusRequester() }
     var sourcePickerVisible by remember { mutableStateOf(false) }
     var selectedBrowseSourceId by remember { mutableStateOf<String?>(null) }
     val browseSourceId = selectedBrowseSourceId?.takeIf { id -> state.liveCatalog.sources.any { it.id == id } }
@@ -221,11 +200,6 @@ private fun LivePlayerScreen(
     var promptNonce by remember { mutableIntStateOf(0) }
     var promptVisible by remember { mutableStateOf(false) }
     var channelBadgeVisible by remember { mutableStateOf(true) }
-    var bufferingLineUrl by remember { mutableStateOf<String?>(null) }
-    var bufferingCheckNonce by remember { mutableIntStateOf(0) }
-    var automaticSwitchLineUrl by remember { mutableStateOf<String?>(null) }
-    val latestAutomaticSwitchLineUrl = rememberUpdatedState(automaticSwitchLineUrl)
-    var playingLineUrl by remember { mutableStateOf<String?>(null) }
 
     fun showPrompt(message: String) {
         promptMessage = message
@@ -259,18 +233,17 @@ private fun LivePlayerScreen(
         return true
     }
 
-    fun switchLiveLineAfterIssue() {
-        if (!session.canPlay) return
-        val lineUrl = latestLineUrl.value
-        if (latestAutomaticSwitchLineUrl.value == lineUrl) return
-        automaticSwitchLineUrl = lineUrl
-        actions.advanceLiveLineAfterFailure()
+    LaunchedEffect(infoOpen, restoreInfoFocus) {
+        if (!infoOpen && restoreInfoFocus) {
+            infoFocus.requestPlayerControlFocus()
+            restoreInfoFocus = false
+        }
     }
 
-    fun handleBufferDecision(decision: PlaybackBufferDecision?) {
-        if (decision != null) {
-            switchLiveLineAfterIssue()
-        }
+    fun openPlaybackInfo() {
+        channelNumberInput = ""
+        promptVisible = false
+        infoOpen = true
     }
 
     BackHandler {
@@ -291,126 +264,58 @@ private fun LivePlayerScreen(
     }
 
     DisposableEffect(player) {
-        val listener = object : androidx.media3.common.Player.Listener {
-            override fun onPlayerError(error: PlaybackException) {
-                switchLiveLineAfterIssue()
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                playingLineUrl = if (isPlaying) latestLineUrl.value else null
-                // 一出画面就记住：用户左右换台很快，等几秒再记经常来不及
-                if (isPlaying) actions.rememberLiveLine(latestLineUrl.value)
-            }
-
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (!playWhenReady) {
-                    bufferMonitor.onPaused()
-                    playbackWatchdog.onPaused()
-                    bufferingLineUrl = null
-                }
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                when (playbackState) {
-                    Player.STATE_BUFFERING -> {
-                        handleBufferDecision(
-                            bufferMonitor.onBuffering(
-                                playWhenReady = player.playWhenReady,
-                                nowMs = System.currentTimeMillis(),
-                            ),
-                        )
-                        if (player.playWhenReady && bufferingLineUrl != latestLineUrl.value) {
-                            bufferingLineUrl = latestLineUrl.value
-                            bufferingCheckNonce++
-                        }
-                    }
-                    Player.STATE_READY -> {
-                        bufferingLineUrl = null
-                        handleBufferDecision(
-                            bufferMonitor.onReady(
-                                playWhenReady = player.playWhenReady,
-                                nowMs = System.currentTimeMillis(),
-                            ).decision,
-                        )
-                    }
-                    Player.STATE_ENDED -> {
-                        bufferingLineUrl = null
-                        switchLiveLineAfterIssue()
-                    }
-                }
-            }
-        }
-        player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            player.release()
-        }
+        onDispose { player.release() }
     }
 
-    LaunchedEffect(currentLine.url) {
-        playingLineUrl = null
-        bufferMonitor.onMediaChanged()
-        playbackWatchdog.onMediaChanged()
-        bufferingLineUrl = null
-        automaticSwitchLineUrl = null
+    LaunchedEffect(player, selectionId, currentChannel, session.canPlay, retryId) {
+        if (!session.canPlay) {
+            player.stop()
+            return@LaunchedEffect
+        }
+        failed = false
+        val settings = state.appSettings
+        fun isCurrent(): Boolean {
+            val latest = actions.state.value
+            return latest.screen == TvScreen.Live && latest.liveSelectionId == selectionId &&
+                !latest.liveLoading && session.canPlay
+        }
+        runLiveRecovery(
+            initialIndex = state.liveLineIndex.coerceIn(currentChannel.lines.indices),
+            lineCount = currentChannel.lines.size,
+            autoSwitch = settings.playbackAgentAutoSwitchEnabled,
+            isCurrent = ::isCurrent,
+        ) { index, forceHls, onStable ->
+            actions.updateRecoveredLiveLine(selectionId, index)
+            player.playLiveAttempt(
+                context, currentChannel.lines[index], settings.playbackBufferSettings, forceHls,
+                diagnostics.newLiveAttempt(), decoders.mp2,
+                onStable = {
+                    if (isCurrent()) {
+                        onStable()
+                        actions.rememberStableLiveLine(selectionId, index)
+                        actions.rememberLiveLine(currentChannel.lines[index].url)
+                    }
+                },
+            )
+        }
+        if (isCurrent()) failed = true
+    }
+
+    LaunchedEffect(selectionId, state.liveLineIndex, retryId) {
         channelBadgeVisible = true
-        // 不带后缀、跳转后才是 m3u8 的地址要明确告诉播放器是 HLS，否则会当普通文件读而报错
-        val resolved = LiveStreamTypeProbe.resolve(currentLine.url)
-        player.setMediaItem(
-            MediaItem.Builder()
-                .setUri(resolved.url)
-                .apply { resolved.mimeType?.let(::setMimeType) }
-                .build(),
-        )
-        player.prepare()
-        session.preparePlayback(player)
-    }
-
-    // 线路信息一直显示到这条线路真正开始播放，再停留一会儿后隐藏
-    LaunchedEffect(playingLineUrl, currentLine.url) {
-        if (playingLineUrl != currentLine.url) return@LaunchedEffect
         delay(CHANNEL_BADGE_HIDE_DELAY_MS)
         channelBadgeVisible = false
     }
 
-    LaunchedEffect(bufferingCheckNonce, bufferingLineUrl) {
-        val watchedLineUrl = bufferingLineUrl ?: return@LaunchedEffect
-        delay(LIVE_CONTINUOUS_BUFFER_THRESHOLD_MS)
-        if (
-            bufferingLineUrl == watchedLineUrl &&
-            latestLineUrl.value == watchedLineUrl &&
-            player.playbackState == Player.STATE_BUFFERING
-        ) {
-            handleBufferDecision(
-                bufferMonitor.onBuffering(
-                    playWhenReady = player.playWhenReady,
-                    nowMs = System.currentTimeMillis(),
-                ),
-            )
+    LaunchedEffect(channelListVisible, failed, session.interrupted) {
+        if (!channelListVisible) {
+            if (failed && !session.interrupted) retryFocus.requestPlayerControlFocus()
+            else playerFocusRequester.requestPlayerControlFocus()
         }
     }
 
-    LaunchedEffect(player, currentLine.url) {
-        while (true) {
-            delay(LIVE_PROGRESS_SAMPLE_INTERVAL_MS)
-            if (
-                playbackWatchdog.onSample(
-                    isPlaying = player.isPlaying,
-                    positionMs = player.currentPosition,
-                    nowMs = System.currentTimeMillis(),
-                )
-            ) {
-                switchLiveLineAfterIssue()
-            }
-        }
-    }
-
-    LaunchedEffect(channelListVisible) {
-        if (!channelListVisible) playerFocusRequester.requestPlayerControlFocus()
-    }
-
-    LaunchedEffect(isTelevision, mobileControlsVisible, mobileControlsInteraction, channelListVisible) {
-        if (isTelevision || !mobileControlsVisible || channelListVisible) return@LaunchedEffect
+    LaunchedEffect(isTelevision, mobileControlsVisible, mobileControlsInteraction, channelListVisible, infoOpen) {
+        if (isTelevision || !mobileControlsVisible || channelListVisible || infoOpen) return@LaunchedEffect
         delay(MOBILE_CONTROLS_HIDE_DELAY_MS)
         mobileControlsVisible = false
     }
@@ -418,10 +323,9 @@ private fun LivePlayerScreen(
     LaunchedEffect(channelNumberNonce) {
         if (channelNumberNonce == 0) return@LaunchedEffect
         delay(CHANNEL_NUMBER_COMMIT_DELAY_MS)
-        val requestedChannel = channelNumberInput.toIntOrNull()
+        val requestedChannel = channelNumberInput.toIntOrNull() ?: return@LaunchedEffect
         channelNumberInput = ""
-        val switched = if (requestedChannel == null) false
-            else if (channelListVisible) actions.selectLiveChannelNumber(requestedChannel, latestBrowseSourceId.value)
+        val switched = if (channelListVisible) actions.selectLiveChannelNumber(requestedChannel, latestBrowseSourceId.value)
             else actions.selectLiveChannelNumber(requestedChannel)
         if (!switched) {
             showPrompt("无频道内容")
@@ -466,7 +370,7 @@ private fun LivePlayerScreen(
             }
             .onPreviewKeyEvent { event ->
                 val keyCode = event.nativeKeyEvent.keyCode
-                if (channelListVisible && when (keyCode) {
+                if ((channelListVisible || (failed && !session.interrupted)) && when (keyCode) {
                         AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
                         AndroidKeyEvent.KEYCODE_DPAD_UP, AndroidKeyEvent.KEYCODE_DPAD_DOWN,
                         AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER,
@@ -503,7 +407,6 @@ private fun LivePlayerScreen(
                     AndroidKeyEvent.KEYCODE_MEDIA_PAUSE,
                     -> {
                         if (session.interrupted) {
-                            player.seekToDefaultPosition()
                             session.play(player)
                         } else if (!channelListVisible) {
                             showChannelList()
@@ -569,9 +472,21 @@ private fun LivePlayerScreen(
         )
         if (session.interrupted) {
             ControlButton("继续播放", {
-                player.seekToDefaultPosition()
                 session.play(player)
             }, Modifier.align(Alignment.Center), primary = true)
+        }
+        if (failed && !session.interrupted && !channelListVisible) {
+            Column(
+                Modifier.align(Alignment.Center).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("当前频道播放失败", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ControlButton("重新播放", { retryId++ }, Modifier.focusRequester(retryFocus), primary = true)
+                    ControlButton("选择频道", ::showChannelList)
+                }
+            }
         }
         if (channelBadgeVisible && !channelListVisible && (isTelevision || !mobileControlsVisible)) {
             LiveChannelBadge(
@@ -619,10 +534,12 @@ private fun LivePlayerScreen(
                     }
                 },
                 onClose = if (isTelevision) null else ::closeChannelList,
+                onPlaybackInfo = ::openPlaybackInfo,
+                infoFocus = infoFocus,
                 modifier = channelPanelModifier,
             )
         }
-        if (!isTelevision && mobileControlsVisible && !channelListVisible) {
+        if (!isTelevision && mobileControlsVisible && !channelListVisible && !failed) {
             MobileLiveControls(
                 isPortrait = isPortrait,
                 channelName = currentChannel.name,
@@ -647,6 +564,8 @@ private fun LivePlayerScreen(
                     showMobileControls()
                 },
                 onRefresh = actions::refreshLive,
+                onPlaybackInfo = ::openPlaybackInfo,
+                infoFocus = infoFocus,
                 onOrientation = {
                     activity?.requestedOrientation = if (isPortrait) {
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -659,6 +578,12 @@ private fun LivePlayerScreen(
                     .align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.safeDrawing),
             )
+        }
+        if (infoOpen) {
+            PlaybackInfoDialog(diagnostics, decoders.mode) {
+                infoOpen = false
+                restoreInfoFocus = true
+            }
         }
         if (promptVisible && promptMessage.isNotBlank()) {
             LivePrompt(
@@ -716,6 +641,8 @@ private fun MobileLiveControls(
     onNextLine: () -> Unit,
     onRefresh: () -> Unit,
     onOrientation: () -> Unit,
+    onPlaybackInfo: () -> Unit,
+    infoFocus: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -728,8 +655,9 @@ private fun MobileLiveControls(
             Box(Modifier.size(6.dp).background(Color(0xFF7AE2BA), CircleShape))
             Text(channelName, Modifier.weight(1f), color = Color.White,
                 style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!isPortrait) Text(lineLabel, color = Color.White.copy(alpha = 0.6f),
-                style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            if (!isPortrait) Text(lineLabel, Modifier.weight(1f), color = Color.White.copy(alpha = 0.6f),
+                style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ControlButton("播放信息", onPlaybackInfo, Modifier.focusRequester(infoFocus))
         }
         if (isPortrait) {
             Text(lineLabel, color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall)
@@ -800,11 +728,6 @@ private const val CHANNEL_BADGE_HIDE_DELAY_MS = 2_000L
 private const val CHANNEL_NUMBER_COMMIT_DELAY_MS = 1_000L
 private const val PROMPT_HIDE_DELAY_MS = 1_500L
 private const val MAX_CHANNEL_NUMBER_DIGITS = 4
-private const val LIVE_CONTINUOUS_BUFFER_THRESHOLD_MS = 6_000L
-private const val LIVE_FREQUENT_BUFFER_WINDOW_MS = 60_000L
-private const val LIVE_FREQUENT_BUFFER_COUNT = 3
-private const val LIVE_CUMULATIVE_BUFFER_THRESHOLD_MS = 12_000L
-private const val LIVE_PROGRESS_SAMPLE_INTERVAL_MS = 1_000L
 private const val MOBILE_PORTRAIT_CHANNEL_PANEL_HEIGHT_FRACTION = 0.62f
 private const val TV_CHANNEL_PANEL_WIDTH_FRACTION = 0.367f
 private const val MOBILE_LANDSCAPE_CHANNEL_PANEL_WIDTH_FRACTION = 0.44f
@@ -824,19 +747,3 @@ private val LIVE_PLAYER_KEYS = setOf(
 ) + (AndroidKeyEvent.KEYCODE_0..AndroidKeyEvent.KEYCODE_9) +
     (AndroidKeyEvent.KEYCODE_NUMPAD_0..AndroidKeyEvent.KEYCODE_NUMPAD_9)
 
-/** 直播：播放列表偶尔读坏（602、空内容）时重试，而不是立刻判这条线路失效。 */
-@UnstableApi
-private class LiveLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy(LIVE_LOAD_MIN_RETRY_COUNT) {
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-        if (loadErrorInfo.exception is ParserException && loadErrorInfo.errorCount <= LIVE_PARSER_RETRY_COUNT) {
-            return LIVE_RETRY_DELAY_MS
-        }
-        return super.getRetryDelayMsFor(loadErrorInfo).let { delay ->
-            if (delay == C.TIME_UNSET) delay else delay.coerceAtMost(LIVE_RETRY_DELAY_MS * 2)
-        }
-    }
-}
-
-private const val LIVE_LOAD_MIN_RETRY_COUNT = 3
-private const val LIVE_PARSER_RETRY_COUNT = 2
-private const val LIVE_RETRY_DELAY_MS = 500L

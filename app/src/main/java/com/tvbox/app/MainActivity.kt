@@ -37,6 +37,7 @@ import com.tvbox.app.data.DefaultAppUpdateRepository
 import com.tvbox.app.data.preferIpv4
 import okhttp3.OkHttpClient
 import com.tvbox.app.data.videoSourceCatalogRepository
+import com.tvbox.app.data.LiveLinePreferences
 import com.tvbox.app.data.LocalTvSourceFileReader
 import com.tvbox.app.data.DefaultDoubanHotRepository
 import com.tvbox.app.data.DefaultMovieRepository
@@ -154,6 +155,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN &&
+            event.repeatCount > 0 && viewModel.state.value.screen == com.tvbox.app.ui.TvScreen.Home
+        ) return true
         if (event.keyCode == KeyEvent.KEYCODE_MENU) {
             val current = viewModel.state.value
             val mode = current.phoneSearchMode.takeUnless {
@@ -498,6 +502,7 @@ private class TvBoxViewModelFactory(
             videoSourceCatalogRepository = videoSourceCatalogRepository(activity.applicationContext),
             appSettingsRepository = SharedAppSettingsRepository(activity.applicationContext),
             playbackHealthRepository = SharedPlaybackHealthRepository(activity.applicationContext),
+            liveLinePreferences = LiveLinePreferences(activity.applicationContext),
             // 历史同步到 Android TV 主屏「接下来播放」
             historyRepository = WatchNextHistoryRepository(activity.applicationContext, SharedHistoryRepository(activity.applicationContext)),
             platformLiveFavoritesRepository = SharedPlatformLiveFavoritesRepository(activity.applicationContext),

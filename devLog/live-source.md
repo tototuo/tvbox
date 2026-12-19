@@ -1,5 +1,37 @@
 ﻿# 直播源切换与 result.txt 解析 - 2026-08-01
 
+## 2026-12-12 08:43 - 电视直播记住频道上次播稳的线路
+
+- QQ 群反馈同一频道的线路 1–3 无法播放，线路 4 可用。原先切台会清零线路索引，返回同一频道后重复等待前面的线路。
+- `LiveLinePreferences.kt` 与 `MainActivity.kt` 将首选记录保存到本机。频道按来源、分组和名称区分，线路按地址、请求头和格式的摘要匹配。
+- `LiveScreen.kt` 在现有稳定播放回调中保存记录。手动和自动切线都需要确认稳定，离开频道后的旧回调会丢弃。
+- `TvBoxViewModel.kt` 在频道列表、数字选台、上下台、重新进入直播及刷新订阅时优先恢复匹配线路。已移除的线路回退到可用起播位置，当前线路出错继续走原有恢复流程。
+- `LiveLinePreferencesTest.kt` 和 `TvBoxBrowseRecoveryTest.kt` 覆盖频道隔离、恢复记录、重排与删除、手动和自动记录、取消旧回调。 [主日志](README.md)
+- 206 项单元测试、Release 构建、签名比对及 16 KB 对齐校验通过。版本为 1.4.6（10406），本次没有连接 Android 测试设备。
+
+## 2026-12-08 08:07 - 电视直播按每次播放独立检测与重连
+
+- `LiveScreen.kt`、`LivePlayback.kt` 与 `LiveRecovery.kt` 为每次换台、换线和重连单独启动计时，避免连续缓冲缺少新回调时一直转圈。使用点播等待设置，默认首播 10 秒、单次缓冲或进度停滞 15 秒。关闭自动换线后只在当前线路尝试重连。
+- `PlaybackBufferMonitor.kt`、`PlayerScreen.kt` 和设置界面共用同一组时长。电视直播按 1.5 秒首播和 3 秒恢复缓冲目标准备媒体，启用解码器回退。`FongMiLivePlaylist.kt`、`LiveRepository.kt`、`Models.kt`、`LiveParser.kt` 传递媒体类型及各线路请求头。未知容器可回退至 HLS 一次。
+- `TvBoxViewModel.kt` 在用户手动选择时区分新旧任务。每轮按频道线路顺序尝试，全部失败后对最后一条线路间隔 1 秒、3 秒重连，仍失败则显示「重新播放」「选择频道」。后台或音频中断时停止故障检测，手动恢复后重新加载实时节目。
+- `LiveRecoveryTest.kt`、`PlaybackBufferMonitorTest.kt`、`LiveRepositoryTest.kt` 覆盖等待时间、短缓冲、停滞、切线、重试上限、取消和旧频道数据。 [主日志](README.md)
+- Android 9 模拟器受控接口验收中，将首次加载设为 3 秒，卡住的首线路在 3.02 秒后切到无后缀 HLS 并出画，清单和分片均带指定请求头。持续 404 的频道共请求 3 次后显示失败操作。另一频道首次 404 后约 1.2 秒重连成功。请求记录位于 app/build/outputs/live-qa-1208/requests.log。
+
+## 2026-12-05 09:34 - 电视源支持 M3U 扩展、FongMi JSON 与 GB18030
+
+- `LiveParser.kt` 读取 `#EXTGRP`、`#EXTVLCOPT`、`#EXTHTTP` 与地址末尾的 `|请求头`。`Models.kt`、`LiveScreen.kt` 和 `TvBoxViewModel.kt` 按线路保存、切换并应用请求头。同一地址的不同请求配置可分别作为备用线路。
+- `FongMiLivePlaylist.kt` 和 `LiveRepository.kt` 读取频道 Group 数组、内嵌分组及 `lives` 引用的外部列表。外部引用可指向 M3U、TXT 或 JSON 分组清单。在线配置支持相对订阅地址，直接输入本地配置路径时可读取该配置所在目录下的相对文件。通过系统文件选择器导入时，可读取内嵌频道及在线引用。
+- `LiveRepository.kt` 先严格按 UTF-8 解码，失败再尝试 GB18030。`LocalTvSourceFile.kt`、`TvSourcePhoneForm.kt` 与 `TvSourceManager.kt` 更新文件类型及扫码提示。
+- `LiveRepositoryTest.kt` 验证请求头隔离、FongMi 引用与旧编码导入。177 项单元测试均通过，签名 Release 构建、证书比对和 ZIP 对齐校验通过。Media3 HTTP 本地回环验证清单与模拟分片请求携带正确的头，普通线路未复用自定义请求头。真机完整播放未验证。
+- 签名测试包为 `TVBox-v1.4.4-tv-source-formats-test-release.apk`，版本码 10404。 [返回主日志](README.md)
+
+## 2026-12-05 08:33 - 电视 TXT 与在线订阅兼容
+
+- 「添加订阅地址」「导入本地文件」「手机扫码填写」支持 UTF-8 的 M3U 和 TXT 频道列表。在线地址按响应内容识别，GitHub 的文件页面链接会自动转成原始文件地址。
+- 默认源与自定义源共用 TXT 解析。没有分组的频道归到「其他」，保留 `#genre#` 分组，拆分同一行中由 `#` 分隔的多条线路并去重。M3U 支持读取由 `video://` 包装的 HTTP(S) 地址。
+- 使用真实清单验证解析，`iptv.php`、mpimg、`andxzb.txt`、Guovin、`iptv-pub` 和 `tv-live` 分别解析出 112、62、163、610、422 和 100 个频道。mpimg 的链接指向央视频网页，抽查返回 HTML，现有播放器无法直接播放该网页。其余频道的实际播放未逐条验证。
+- 运行 `:app:testDebugUnitTest :app:compileReleaseKotlin`，173 项单元测试通过，Release Kotlin 编译成功。 [返回主日志](README.md)
+
 ## 2026-12-01 20:39 - 撤回电视本机线路检测
 
 - 根据试用反馈撤回本机线路检测，从主工程移出 `LiveLineCheck.kt`、`LiveStreamProbe.kt` 及对应两份测试。恢复 `LiveRepository.kt`、`LiveScreen.kt`、`LiveChannelMenu.kt` 和 `TvBoxViewModel.kt` 到提交 `5adfc01` 的频道双栏与原换线逻辑。 [返回主日志](README.md)

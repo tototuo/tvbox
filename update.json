@@ -1,15 +1,13 @@
 ﻿{
-  "versionCode": 10404,
-  "versionName": "1.4.4",
-  "apkUrl": "https://gitee.com/zhen-xin/tv-box/releases/download/v1.4.4/TVBox-v1.4.4.apk",
-  "apkSha256": "5ecb57df6689039d5d7fa57c412a220f6a4c061612cd71dc67586259ea2e7d4d",
-  "apkSize": 5379323,
+  "versionCode": 10408,
+  "versionName": "1.4.8",
+  "apkUrl": "https://gitee.com/zhen-xin/tv-box/releases/download/v1.4.8/TVBox-v1.4.8.apk",
+  "apkSha256": "4f6c4bf0b26d94483886c22ae5e393bad882b01f17b0bf26207bafaf2419eec9",
+  "apkSize": 5626512,
   "force": false,
   "changelog": [
-    "新增自定义电视源，支持在线 M3U 订阅、扫码填写和本地频道列表导入，可关闭默认电视源。",
-    "电视频道面板改为竖排双栏，支持在多个节目源之间切换。",
-    "首页按当前数据源显示可用的类型、板块和年份筛选。",
-    "搜索和 AI 推荐可按遥控器菜单键打开手机扫码输入。",
-    "自 v1.4.4 起，本项目所有版本的代码均由 AI Agent 全权编写。"
+    "新增时间显示。 在影视播放页面右上角显示当前时间，使用设备系统时钟，无需联网获取。",
+    "新增底部播放进度条。 收起播放操作栏后，屏幕底部显示一条横贯全屏的进度线，绿色表示已播放部分，灰色表示剩余部分。时间和底部进度条默认开启，可在「设置 → 播放」中分别关闭。",
+    "支持关闭豆瓣热播。 在「设置 → 视频接口」中关闭「豆瓣热播」后，首页将直接展示当前影视数据源的内容。默认主题和影院主题均支持。"
   ]
 }

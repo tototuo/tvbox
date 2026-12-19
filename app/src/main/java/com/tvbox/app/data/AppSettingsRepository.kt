@@ -9,9 +9,11 @@ import com.tvbox.app.domain.DEFAULT_AI_QUICK_PROMPTS
 import com.tvbox.app.domain.normalizeAiQuickPrompts
 import com.tvbox.app.domain.DeviceMode
 import com.tvbox.app.domain.CustomVideoApiLine
+import com.tvbox.app.domain.PlaybackBufferSettings
 import com.tvbox.app.domain.TvSourceSettings
 import com.tvbox.app.domain.TvFontScale
 import com.tvbox.app.domain.TvTheme
+import com.tvbox.app.domain.VideoDecoderMode
 import com.tvbox.app.domain.VideoScaleMode
 import com.tvbox.app.domain.MAX_INTRO_SKIP_SECONDS
 import kotlinx.coroutines.Dispatchers
@@ -40,8 +42,10 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
                 ?: AppSettings().homeApiLineId,
             homeSourcePromptHandled = prefs.getBoolean(KEY_HOME_SOURCE_PROMPT_HANDLED, false),
             customVideoApiLines = readCustomVideoApiLines(),
+            showDoubanHot = prefs.getBoolean(KEY_SHOW_DOUBAN_HOT, true),
             theme = TvTheme.fromStorageKey(prefs.getString(KEY_THEME, TvTheme.Default.storageKey)),
             fontScale = TvFontScale.fromStorageKey(prefs.getString(KEY_FONT_SCALE, TvFontScale.Normal.storageKey)),
+            showShortcutKeyHints = prefs.getBoolean(KEY_SHOW_SHORTCUT_KEY_HINTS, true),
             aiProviderId = aiProviderId,
             aiModelConfigs = readAiModelConfigs(aiProviderId),
             customAiConfig = prefs.getString(KEY_CUSTOM_AI_CONFIG, null)?.let { raw ->
@@ -55,6 +59,11 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             danmakuFontSizeSp = prefs.getInt(KEY_DANMAKU_FONT_SIZE_SP, 21).coerceIn(14, 40),
             danmakuAlphaPercent = prefs.getInt(KEY_DANMAKU_ALPHA_PERCENT, 100).coerceIn(20, 100),
             danmakuAreaPercent = prefs.getInt(KEY_DANMAKU_AREA_PERCENT, 50).coerceIn(20, 100),
+            experimentalAdSkipEnabled = prefs.getBoolean(KEY_EXPERIMENTAL_AD_SKIP, true),
+            mp2AudioEnabled = prefs.getBoolean(KEY_MP2_AUDIO_ENABLED, true),
+            showPlaybackClock = prefs.getBoolean(KEY_SHOW_PLAYBACK_CLOCK, true),
+            showPlaybackProgressLine = prefs.getBoolean(KEY_SHOW_PLAYBACK_PROGRESS_LINE, true),
+            videoDecoderMode = VideoDecoderMode.fromStorageKey(prefs.getString(KEY_VIDEO_DECODER_MODE, null)),
             videoScaleMode = VideoScaleMode.fromStorageKey(prefs.getString(KEY_VIDEO_SCALE_MODE, null)),
             deviceMode = DeviceMode.fromStorageKey(prefs.getString(KEY_DEVICE_MODE, null)),
             defaultIntroSkipSeconds = prefs.getInt(KEY_INTRO_SKIP_DEFAULT, 0).coerceIn(0, MAX_INTRO_SKIP_SECONDS),
@@ -65,6 +74,10 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             tvSources = runCatching {
                 json.decodeFromString<TvSourceSettings>(prefs.getString(KEY_TV_SOURCES, "{}").orEmpty())
             }.getOrDefault(TvSourceSettings()),
+            playbackBufferSettings = runCatching {
+                json.decodeFromString<PlaybackBufferSettings>(prefs.getString(KEY_PLAYBACK_BUFFER_SETTINGS, "{}").orEmpty())
+                    .normalized()
+            }.getOrDefault(PlaybackBufferSettings()),
         )
     }
 
@@ -73,8 +86,10 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             .putString(KEY_HOME_API_LINE_ID, settings.homeApiLineId)
             .putBoolean(KEY_HOME_SOURCE_PROMPT_HANDLED, settings.homeSourcePromptHandled)
             .putString(KEY_CUSTOM_VIDEO_API_LINES, json.encodeToString(settings.customVideoApiLines))
+            .putBoolean(KEY_SHOW_DOUBAN_HOT, settings.showDoubanHot)
             .putString(KEY_THEME, settings.theme.storageKey)
             .putString(KEY_FONT_SCALE, settings.fontScale.storageKey)
+            .putBoolean(KEY_SHOW_SHORTCUT_KEY_HINTS, settings.showShortcutKeyHints)
             .putString(KEY_AI_PROVIDER_ID, settings.aiProviderId)
             .putString(KEY_AI_MODEL_CONFIGS, json.encodeToString(settings.aiModelConfigs))
             .putString(KEY_CUSTOM_AI_CONFIG, settings.customAiConfig?.let { json.encodeToString(it) })
@@ -88,6 +103,12 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             .putInt(KEY_DANMAKU_FONT_SIZE_SP, settings.danmakuFontSizeSp)
             .putInt(KEY_DANMAKU_ALPHA_PERCENT, settings.danmakuAlphaPercent)
             .putInt(KEY_DANMAKU_AREA_PERCENT, settings.danmakuAreaPercent)
+            .putString(KEY_PLAYBACK_BUFFER_SETTINGS, json.encodeToString(settings.playbackBufferSettings.normalized()))
+            .putBoolean(KEY_EXPERIMENTAL_AD_SKIP, settings.experimentalAdSkipEnabled)
+            .putBoolean(KEY_MP2_AUDIO_ENABLED, settings.mp2AudioEnabled)
+            .putBoolean(KEY_SHOW_PLAYBACK_CLOCK, settings.showPlaybackClock)
+            .putBoolean(KEY_SHOW_PLAYBACK_PROGRESS_LINE, settings.showPlaybackProgressLine)
+            .putString(KEY_VIDEO_DECODER_MODE, settings.videoDecoderMode.storageKey)
             .putString(KEY_VIDEO_SCALE_MODE, settings.videoScaleMode.storageKey)
             .putString(KEY_DEVICE_MODE, settings.deviceMode.storageKey)
             .putInt(KEY_INTRO_SKIP_DEFAULT, settings.defaultIntroSkipSeconds.coerceIn(0, MAX_INTRO_SKIP_SECONDS))
@@ -127,8 +148,10 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
         const val KEY_HOME_API_LINE_ID = "home_api_line_id"
         const val KEY_HOME_SOURCE_PROMPT_HANDLED = "home_source_prompt_handled"
         const val KEY_CUSTOM_VIDEO_API_LINES = "custom_video_api_lines"
+        const val KEY_SHOW_DOUBAN_HOT = "show_douban_hot"
         const val KEY_THEME = "theme"
         const val KEY_FONT_SCALE = "font_scale"
+        const val KEY_SHOW_SHORTCUT_KEY_HINTS = "show_shortcut_key_hints"
         const val KEY_AI_PROVIDER_ID = "ai_provider_id"
         const val KEY_AI_MODEL_NAME = "ai_model_name"
         const val KEY_AI_API_KEY = "ai_api_key"
@@ -142,6 +165,12 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
         const val KEY_DANMAKU_FONT_SIZE_SP = "danmaku_font_size_sp"
         const val KEY_DANMAKU_ALPHA_PERCENT = "danmaku_alpha_percent"
         const val KEY_DANMAKU_AREA_PERCENT = "danmaku_area_percent"
+        const val KEY_PLAYBACK_BUFFER_SETTINGS = "playback_buffer_settings"
+        const val KEY_EXPERIMENTAL_AD_SKIP = "experimental_ad_skip"
+        const val KEY_MP2_AUDIO_ENABLED = "mp2_audio_enabled"
+        const val KEY_SHOW_PLAYBACK_CLOCK = "show_playback_clock"
+        const val KEY_SHOW_PLAYBACK_PROGRESS_LINE = "show_playback_progress_line"
+        const val KEY_VIDEO_DECODER_MODE = "video_decoder_mode"
         const val KEY_VIDEO_SCALE_MODE = "video_scale_mode"
         const val KEY_DEVICE_MODE = "device_mode"
         const val KEY_INTRO_SKIP_DEFAULT = "intro_skip_default_seconds"

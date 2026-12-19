@@ -1,5 +1,66 @@
 ﻿# 播放体验、返回定位与继续观看
 
+## 2026-12-16 15:57 - 合并 PR #11 音频回归测试
+
+- `app/src/androidTest/java/com/tvbox/app/ui/AudioPlaybackTest.kt` 使用 `app/src/androidTest/assets/` 中的 `aac.ts` 和 `mp2.ts` 模拟离线 HLS 播放。`app/build.gradle.kts` 只为设备测试增加 runner 和 JUnit 扩展，播放器沿用现有 minimp3 实现。
+- 在只读 Android 16 x86_64 模拟器 emulator-5584 运行 3 项测试。MP2 由 minimp3 解码，采集 191232 个 PCM 样本，峰值 3116。打开及关闭 MP2 软解时，AAC 均由 c2.android.aac.decoder 解码，均采集 192512 个样本，峰值 2988。验证到非静音 PCM，未验证实体电视盒子扬声器。测试完成后已关闭模拟器。 [主日志](README.md)
+
+## 2026-12-13 11:20 - 点播显示北京时间与底部进度
+
+- `PlaybackOverlays.kt` 以设备时钟按 `Asia/Shanghai` 显示 `HH:mm`。点播页在前台监听系统分钟广播和时钟调整，退出或关闭时停止监听。
+- `PlayerScreen.kt` 复用播放器已有的进度采样。操作栏收起且当前媒体时长已知时绘制灰色轨道和绿色已播放部分。切集、换线时按当前媒体标识筛选进度。直播、未知时长和续播失败时隐藏细线。
+- `SettingsScreen.kt` 在「设置 → 播放」增加「北京时间」和「底部进度条」。`AppSettings.kt`、`AppSettingsRepository.kt` 与 `TvBoxViewModel.kt` 分别保存两个默认开启的开关，旧设置缺少字段时也默认开启。
+- 208 项单元测试、Debug 构建及 Release Kotlin 编译通过。Android 16 隔离模拟器处于 GMT 时区，实测播放器显示北京时间并跨分钟更新，快进 10 秒后绿线从 397 像素增至 523 像素，操作栏打开和收起时切换进度显示，两个开关可独立调整且重启后保留。验收记录见 `app/build/outputs/playback-overlay-qa/result.log`。 [主日志](README.md)
+- 2026-12-13 11:23 生成同签名 Release 测试包 `TVBox-v1.4.7-playback-overlay-test-release.apk`，版本 1.4.7（10407）。关键 Lint、正式版证书比对和 16 KB 对齐校验通过。APK 共 5,610,128 字节，SHA-256 为 `37504f3b23a5dd08d40c886cddc5399cbd19b79e914f102c8ed1efd71c1ca5ea`。
+
+## 2026-12-12 22:08 - 轻量 MP2 音频软解
+
+- [Issue #10](https://github.com/ZxxXinI/tvbox/issues/10) 记录了 HLS 画面正常、MP2 音轨无声的反馈。感谢 cstcood 在 [PR #11](https://github.com/ZxxXinI/tvbox/pull/11) 中提供的定位、验证方法和测试素材。
+- `app/src/main/cpp/minimp3.h` 引入上游 [601b520](https://github.com/lieff/minimp3/tree/601b520ca4cb72937a11bfb8e257d27d0205d895) 的 CC0-1.0 源码。`mp2_jni.c` 校验帧头和缓冲区容量，输出 16 位 PCM。`CMakeLists.txt`、`app/build.gradle.kts`、`app/proguard-rules.pro`、`.gitignore` 和 `README.md` 配置原生构建、JNI 保留规则和构建环境。
+- `Mp2AudioRenderer.kt`、`Mp2Decoder.kt` 和 `VideoDecoders.kt` 只接管已识别的单声道或双声道非加密 MP2。加载失败保留系统解码，软解运行时出错后在当前媒体上尝试一次系统路径。`LivePlayback.kt`、`LiveScreen.kt`、`PlayerScreen.kt` 和 `PlatformLiveScreen.kt` 接入同一策略。
+- `AppSettings.kt`、`AppSettingsRepository.kt`、`TvBoxViewModel.kt` 和 `SettingsScreen.kt` 保存「MP2 音频软解」，默认开启，重新进入播放页生效。`PlaybackDiagnostics.kt` 和 `PlaybackInfoPanel.kt` 显示音轨编码、实际解码器或不支持状态。
+- `Mp2AudioTest.kt` 验证开关和格式选择。Android 16 x86_64 独立模拟器使用 PR 中的合成 HLS 样片，开启后检测到 minimp3 输出 191,232 个 PCM 采样值，峰值 3,116。关闭后设备缺少 MP2 解码器，播放信息仍可识别 MP2。两组 AAC 均由系统解码。模拟软解故障后切回系统路径，设备缺少 MP2 解码器时画面继续但音频仍不可用。 [主日志](README.md)
+- 208 项单元测试、Release 关键 Lint、签名比对和 16 KB 对齐校验通过。四种 ABI 的原生库共 108,820 字节。签名测试包 TVBox-v1.4.6-mp2-audio-test-release.apk 共 5,610,128 字节，比 v1.4.6 正式包增加 148,885 字节。本次尚未验证实体 ARM 电视盒子外放。
+
+## 2026-12-08 10:13 - 视频解码偏好、回退和播放信息
+
+- `AppSettings.kt`、`AppSettingsRepository.kt`、`TvBoxViewModel.kt`、`SettingsScreen.kt` 增加视频解码方式，旧设置缺少字段时默认自动，下次进入播放页生效。
+- `VideoDecoders.kt` 复用 Media3 1.10.1 的候选列表，普通视频按偏好稳定排序并启用初始化回退。音频、安全解码和隧道解码沿用默认顺序。明确的本机视频解码失败沿用既有恢复流程，跳过线路扣分。
+- `PlaybackDiagnostics.kt`、`PlaybackMeasurements.kt`、`PlaybackInfoPanel.kt` 读取当前视频格式、解码器、预缓冲量和丢帧，统计实际再缓冲，媒体或尝试切换时重置。数据在本机展示。
+- `PlayerScreen.kt`、`PlayerControls.kt`、`PlayerNavigation.kt` 和 `PlayerSettingsSidebar.kt` 将播放信息放进点播侧栏。`LiveScreen.kt`、`LiveChannelMenu.kt`、`LivePlayback.kt` 和 `PlatformLiveScreen.kt` 接入两个直播入口，复用原有线路准备、频道面板和房间信息层。
+- `PlaybackMeasurementsTest.kt`、`PlayerNavigationTest.kt` 验证偏好排序、旧配置、再缓冲和丢帧窗口，以及播放信息子页导航。 [主日志](README.md)
+- 203 项单元测试、Release 关键 Lint、签名和 16 KB 对齐校验通过。生成 v1.4.5（10405）签名测试 APK，文件名为 TVBox-v1.4.5-decoder-info-test-release.apk。
+- Android 9 模拟器的独立包验证三个入口。受控 320 × 180 H.264 HLS 样片显示 OMX.google.h264.decoder 软件解码及实际缓冲和丢帧数据，打开和关闭播放信息时继续播放。截图位于 app/build/outputs/decoder-qa。
+- 最终版通过设置保存「优先硬解」后继续播放同一 H.264 样片，实际选用系统标记为硬件解码的 OMX.qcom.video.decoder.avc，面板显示首帧耗时 0.8 秒。手机、1080p 性能对照和真实解码器初始化失败场景仍待真机验收。
+
+## 2026-12-08 08:07 - 展开影视简介和首页二次返回
+
+- `DetailScreen.kt` 和 `components/Common.kt` 为剧情预览保留两至三行空间，检测简介、主演或资料区是否溢出，在右侧固定显示「展开全文」。弹窗展示完整剧情、主演、导演、地区与语言，支持方向键和触摸滚动，关闭后恢复展开按钮焦点。
+- `HomeExitPrompt.kt`、`MainActivity.kt` 和 `TvBoxApp.kt` 在首页首次返回时提示「再按一次退出应用」，两秒内再按一次退出。离开首页、打开模态弹窗或进入后台时清除计时，过滤遥控器返回键的长按重复事件。
+- `PlaybackBufferSettingsDialog.kt`、`SettingsScreen.kt` 将「点播换线等待」改为「换线等待」，注明电视直播和点播共用。 [主日志](README.md)
+- Android 9 模拟器独立验收包验证了默认及影院主题的展开、滚动、关闭后恢复焦点及返回首页。两种主题单按显示提示，长按保持在首页，快速双按退出。影院主题另验证超过 2 秒后再按重新提示。截图位于 app/build/outputs/live-qa-1208/。
+
+## 2026-12-07 12:13 - 简化点播换线等待
+
+- `PlaybackBufferSettingsDialog.kt` 和 `SettingsScreen.kt` 移除累计缓冲设置。保留首次加载与单次缓冲的调整、保存和恢复默认，并补充启动、重新计时及播放报错的说明。
+- `PlaybackBufferSettings.kt` 移除累计时长字段。应用设置读取会忽略旧字段，保留用户保存的首次加载和单次缓冲时长，默认分别为 10 秒和 15 秒。
+- `PlaybackBufferMonitor.kt` 与 `PlayerScreen.kt` 取消点播的累计缓冲判定。一次缓冲结束后，下一次从头计时。播放明确失败时沿用原换线流程。
+- 194 项单元测试通过，覆盖旧设置读取及历史缓冲超过 50 秒依然按当前单次时长处理。Release 构建、签名和 16 KB 对齐校验通过。测试包为 `TVBox-v1.4.5-playback-switch-test-release.apk`。 [主日志](README.md)
+
+## 2026-12-07 11:56 - 点播换线等待可在设置中调整
+
+- 点播默认首次加载 10 秒、播中单次缓冲 15 秒、近 60 秒累计缓冲 50 秒。累计时忽略不超过 3 秒的缓冲，达到累计阈值后也需当前这次缓冲超过 3 秒才换线。明确播放错误仍按原规则处理。
+- `PlaybackBufferSettings.kt`、`PlaybackBufferMonitor.kt` 与 `PlayerScreen.kt` 为点播应用独立阈值，对滚动窗口内每次缓冲的有效时长重新计时，消除短缓冲次数导致的即时换线。
+- `SettingsScreen.kt` 和 `PlaybackBufferSettingsDialog.kt` 在「播放」分组提供逐秒调整、恢复默认和保存。应用设置仓库在本机保存三项时长，已有安装读取缺省值时使用新默认。
+- 195 项单元测试及 Release 构建通过。核验签名与 APK 对齐，生成 `TVBox-v1.4.5-buffer-settings-test-release.apk`。 [主日志](README.md)
+
+## 2026-12-07 11:34 - 点播等待 10 秒及新增播放倍速
+
+- `PlaybackBufferMonitor.kt` 为首播提供独立缓冲阈值。`PlayerScreen.kt` 以单调时钟计算每条点播线路的 10 秒等待，到达阈值时只有播放器仍处于当前线路的缓冲状态才交给原自动换线流程。暂停清除计时，继续缓冲时重新计时。播中卡顿及明确播放错误沿用原有处理。
+- `PlaybackSpeed.kt` 将 2.50x 和 3.00x 加入底部倍速按钮与遥控器菜单键共用的循环，在 2.0x 后依次切换。
+- 190 项单元测试通过，覆盖 10 秒边界、恢复、暂停、换线后重新计时及倍速循环。签名 Release 测试包 `TVBox-v1.4.5-startup-speed-test-release.apk` 已核对证书和 16 KB 对齐。
+- 用户已撤下 GitHub 的 v1.4.5 发行版，Gitee 发布流程停在创建前。应用内 OTA 仍为 v1.4.4。 [主日志](README.md)
+
 ## 2026-11-27 11:16 - 首页数据源测速与继续观看
 
 - 现象为原接口查不到影片时立即失败，或者原地址先报错时无法接上随后找到的备用线路。
