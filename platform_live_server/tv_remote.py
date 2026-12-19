@@ -85,7 +85,7 @@ class TvRemoteController:
         self._last_error: str = ""
         self._last_check: float = 0.0
         self._idle_timer: threading.Timer | None = None
-        self._idle_timeout_s: float = 30.0
+        self._idle_timeout_s: float = 120.0
 
     def _load_configured_ip(self) -> str:
         try:
@@ -271,7 +271,7 @@ class TvRemoteController:
             raise ValueError(f"不支持的按键：{key_name}")
         cmd = f"input keyevent --longpress {code}" if long_press else f"input keyevent {code}"
         self._shell(cmd)
-        return {"ok": True, "key": key_name, "code": code, "longPress": long_press}
+        return {"ok": True, "key": key_name, "code": code, "longPress": long_press, "ip": self._tv_ip}
 
     def launch_app(self, app_id: str) -> dict[str, Any]:
         entry = APP_PACKAGES.get(app_id.strip().lower())
@@ -284,7 +284,7 @@ class TvRemoteController:
             out = self._shell(f"monkey -p {package} -c android.intent.category.LEANBACK_LAUNCHER 1")
             if "No activities found" in out:
                 self._shell(f"monkey -p {package} -c android.intent.category.LAUNCHER 1")
-        return {"ok": True, "app": app_id, "name": name}
+        return {"ok": True, "app": app_id, "name": name, "ip": self._tv_ip}
 
     def send_text(self, text_value: str) -> dict[str, Any]:
         cleaned = text_value.strip()
@@ -296,7 +296,7 @@ class TvRemoteController:
         for ch in ('"', "'", "&", "|", ";", "<", ">", "(", ")", "$", "`", "!", "?", "*"):
             escaped = escaped.replace(ch, "\\" + ch)
         self._shell(f"input text {escaped}")
-        return {"ok": True}
+        return {"ok": True, "ip": self._tv_ip}
 
 
 REMOTE_HTML = """<!DOCTYPE html>
@@ -477,7 +477,7 @@ let toastTimer = null;
 let idleTimer = null;
 let currentIp = '';
 let configuredIp = '';
-let idleTimeoutMs = 30000;
+let idleTimeoutMs = 120000;
 
 function toast(msg) {
   toastEl.textContent = msg;
@@ -486,7 +486,8 @@ function toast(msg) {
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1500);
 }
 
-function markActive() {
+function markActive(ip) {
+  if (ip) currentIp = ip;
   if (!currentIp) return;
   dot.className = 'dot on';
   statusText.textContent = '已连接 · ' + currentIp;
@@ -544,12 +545,12 @@ async function sendKey(key, longPress = false) {
   if (navigator.vibrate) navigator.vibrate(12);
   try {
     const r = await fetch('/v1/remote/key?key=' + encodeURIComponent(key) + (longPress ? '&long=1' : ''));
-    if (r.ok) {
-      markActive();
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.ok) {
+      markActive(d.ip);
     } else {
-      const d = await r.json().catch(() => ({}));
       toast(d.error || '发送失败');
-      refreshStatus(false);
+      refreshStatus(true);
     }
   } catch (e) {
     toast('网络异常');
@@ -561,9 +562,14 @@ async function launchApp(app) {
   toast('正在打开...');
   try {
     const r = await fetch('/v1/remote/launch?app=' + encodeURIComponent(app));
-    const d = await r.json();
-    if (r.ok && d.ok) markActive();
-    toast(d.ok ? '已启动 ' + d.name : (d.error || '启动失败'));
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.ok) {
+      markActive(d.ip);
+      toast('已启动 ' + d.name);
+    } else {
+      toast(d.error || '启动失败');
+      refreshStatus(true);
+    }
   } catch (e) {
     toast('网络异常');
   }
@@ -580,13 +586,14 @@ async function sendText() {
   if (!val) return;
   try {
     const r = await fetch('/v1/remote/text?text=' + encodeURIComponent(val));
-    const d = await r.json();
+    const d = await r.json().catch(() => ({}));
     if (r.ok && d.ok) {
       txtInput.value = '';
-      markActive();
+      markActive(d.ip);
       toast('已发送');
     } else {
       toast(d.error || '发送失败');
+      refreshStatus(true);
     }
   } catch (e) {
     toast('网络异常');
