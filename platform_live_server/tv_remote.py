@@ -34,6 +34,7 @@ KEY_MAP: dict[str, int] = {
     "vol_down": 25,
     "mute": 164,
     "power": 26,
+    "input": 178,
     "red": 183,
     "green": 184,
     "yellow": 185,
@@ -453,10 +454,11 @@ REMOTE_HTML = """<!DOCTYPE html>
     <button class="act-btn" data-repeat="vol_up">🔊 音量 +</button>
   </div>
 
-  <div class="row3">
-    <button class="act-btn btn-red" onclick="sendKey('red')">红键 · 评论</button>
-    <button class="act-btn btn-green" onclick="sendKey('green')">绿键 · 弹幕</button>
-    <button class="act-btn" onclick="launchApp('settings')">⚙ 电视设置</button>
+  <div class="row4">
+    <button class="act-btn btn-red" onclick="sendKey('red')">红 · 评论</button>
+    <button class="act-btn btn-green" onclick="sendKey('green')">绿 · 弹幕</button>
+    <button class="act-btn" onclick="sendKey('input')">📡 输入源</button>
+    <button class="act-btn" onclick="launchApp('settings')">⚙ 设置</button>
   </div>
 
   <div class="text-box">
