@@ -350,6 +350,10 @@ REMOTE_HTML = """<!DOCTYPE html>
   button:active { transform: scale(0.93); background: var(--card-hi); }
   .mini-btn { padding: 7px 12px; font-size: 12px; border-radius: 10px; }
   .power-btn { color: #fca5a5; border-color: rgba(239,68,68,0.35); background: rgba(239,68,68,0.12); }
+  .ic { width: 17px; height: 17px; display: inline-block; flex-shrink: 0; }
+  .ic-sm { width: 14px; height: 14px; }
+  .ic-lg { width: 22px; height: 22px; }
+  .ic-app { width: 20px; height: 20px; }
 
   .apps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .app-btn { padding: 12px 6px; font-size: 13px; background: var(--card); }
@@ -364,7 +368,7 @@ REMOTE_HTML = """<!DOCTYPE html>
     box-shadow: 0 12px 32px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.06);
   }
   .dir-btn {
-    position: absolute; background: transparent; border: none; color: #cbd5e1; font-size: 22px;
+    position: absolute; background: transparent; border: none; color: #cbd5e1;
     width: 78px; height: 64px; border-radius: 18px;
   }
   .dir-btn:active { background: rgba(255,255,255,0.08); color: #fff; }
@@ -387,7 +391,7 @@ REMOTE_HTML = """<!DOCTYPE html>
 
   .row4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
   .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-  .act-btn { height: 50px; font-size: 13px; }
+  .act-btn { height: 50px; font-size: 12.5px; padding: 0 6px; }
   .btn-red { color: #fca5a5; border-color: rgba(239,68,68,0.3); }
   .btn-green { color: #86efac; border-color: rgba(34,197,94,0.3); }
 
@@ -421,44 +425,108 @@ REMOTE_HTML = """<!DOCTYPE html>
     <div class="top-actions">
       <button class="mini-btn" onclick="editIp()">IP</button>
       <button class="mini-btn" onclick="refreshStatus(true)">重连</button>
-      <button class="mini-btn power-btn" onclick="confirmPower()">电源</button>
+      <button class="mini-btn power-btn" onclick="confirmPower()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg>
+        电源
+      </button>
     </div>
   </div>
 
   <div class="apps">
-    <button class="app-btn" onclick="launchApp('tvbox')">📺 TVBox</button>
-    <button class="app-btn" onclick="launchApp('netease')">🎵 网易云</button>
-    <button class="app-btn" onclick="launchApp('bili')">🅱️ B站</button>
+    <button class="app-btn" onclick="launchApp('tvbox')">
+      <svg class="ic ic-app" viewBox="0 0 24 24" fill="none">
+        <rect x="2" y="4" width="20" height="14" rx="3" fill="#3b82f6" fill-opacity="0.2" stroke="#60a5fa" stroke-width="1.8"/>
+        <path d="M10 8.5l5 2.5-5 2.5v-5z" fill="#60a5fa"/>
+        <path d="M8 21h8" stroke="#60a5fa" stroke-width="1.8" stroke-linecap="round"/>
+      </svg>
+      TVBox
+    </button>
+    <button class="app-btn" onclick="launchApp('netease')">
+      <svg class="ic ic-app" viewBox="0 0 24 24" fill="none">
+        <circle cx="12" cy="12" r="10" fill="#e11d48"/>
+        <path d="M13.5 7.2v6.6a2.3 2.3 0 1 1-1.6-2.2V9.2l4.1-.9v4.7a2.1 2.1 0 1 1-1.5-2V7.2h-1z" fill="#fff"/>
+      </svg>
+      网易云
+    </button>
+    <button class="app-btn" onclick="launchApp('bili')">
+      <svg class="ic ic-app" viewBox="0 0 24 24" fill="none">
+        <path d="M8.5 4.5L10.5 7M15.5 4.5L13.5 7" stroke="#fb7185" stroke-width="1.8" stroke-linecap="round"/>
+        <rect x="3" y="7" width="18" height="13" rx="3.5" fill="#fb7185" fill-opacity="0.18" stroke="#fb7185" stroke-width="1.8"/>
+        <path d="M8.5 12v2.4M15.5 12v2.4" stroke="#fb7185" stroke-width="2.2" stroke-linecap="round"/>
+      </svg>
+      B站
+    </button>
   </div>
 
   <div class="dpad-area">
     <div class="dpad">
-      <button class="dir-btn dir-up" data-repeat="up">▲</button>
-      <button class="dir-btn dir-down" data-repeat="down">▼</button>
-      <button class="dir-btn dir-left" data-repeat="left">◀</button>
-      <button class="dir-btn dir-right" data-repeat="right">▶</button>
+      <button class="dir-btn dir-up" data-repeat="up" aria-label="上">
+        <svg class="ic ic-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>
+      </button>
+      <button class="dir-btn dir-down" data-repeat="down" aria-label="下">
+        <svg class="ic ic-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+      <button class="dir-btn dir-left" data-repeat="left" aria-label="左">
+        <svg class="ic ic-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+      <button class="dir-btn dir-right" data-repeat="right" aria-label="右">
+        <svg class="ic ic-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+      </button>
       <button class="ok-btn" onclick="sendKey('ok')">OK</button>
     </div>
   </div>
 
   <div class="row4">
-    <button class="act-btn" onclick="sendKey('back')">返回</button>
-    <button class="act-btn" onclick="sendKey('home')">主页</button>
-    <button class="act-btn" onclick="sendKey('menu')">菜单</button>
-    <button class="act-btn" onclick="sendKey('play_pause')">⏯ 播/停</button>
+    <button class="act-btn" onclick="sendKey('back')">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+      返回
+    </button>
+    <button class="act-btn" onclick="sendKey('home')">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+      主页
+    </button>
+    <button class="act-btn" onclick="sendKey('menu')">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      菜单
+    </button>
+    <button class="act-btn" onclick="sendKey('play_pause')">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="4,6 12,12 4,18" fill="currentColor"/><path d="M16 6v12M20 6v12"/></svg>
+      播停
+    </button>
   </div>
 
   <div class="row3">
-    <button class="act-btn" data-repeat="vol_down">🔉 音量 -</button>
-    <button class="act-btn" onclick="sendKey('mute')">🔇 静音</button>
-    <button class="act-btn" data-repeat="vol_up">🔊 音量 +</button>
+    <button class="act-btn" data-repeat="vol_down">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+      音量 -
+    </button>
+    <button class="act-btn" onclick="sendKey('mute')">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+      静音
+    </button>
+    <button class="act-btn" data-repeat="vol_up">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9 9 0 0 1 0 14"/></svg>
+      音量 +
+    </button>
   </div>
 
   <div class="row4">
-    <button class="act-btn btn-red" onclick="sendKey('red')">红 · 评论</button>
-    <button class="act-btn btn-green" onclick="sendKey('green')">绿 · 弹幕</button>
-    <button class="act-btn" onclick="sendKey('input')">📡 输入源</button>
-    <button class="act-btn" onclick="launchApp('settings')">⚙ 设置</button>
+    <button class="act-btn btn-red" onclick="sendKey('red')">
+      <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+      评论
+    </button>
+    <button class="act-btn btn-green" onclick="sendKey('green')">
+      <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 9h7M15 9h3M6 14h4M12 14h6"/></svg>
+      弹幕
+    </button>
+    <button class="act-btn" onclick="sendKey('input')">
+      <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M2 12h10"/><path d="M9 9l3 3-3 3"/></svg>
+      输入源
+    </button>
+    <button class="act-btn" onclick="launchApp('settings')">
+      <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      设置
+    </button>
   </div>
 
   <div class="text-box">
