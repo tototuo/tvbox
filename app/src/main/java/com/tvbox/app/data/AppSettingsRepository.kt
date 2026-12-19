@@ -59,6 +59,7 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             danmakuFontSizeSp = prefs.getInt(KEY_DANMAKU_FONT_SIZE_SP, 21).coerceIn(14, 40),
             danmakuAlphaPercent = prefs.getInt(KEY_DANMAKU_ALPHA_PERCENT, 100).coerceIn(20, 100),
             danmakuAreaPercent = prefs.getInt(KEY_DANMAKU_AREA_PERCENT, 50).coerceIn(20, 100),
+            platformLiveServiceUrl = prefs.getString(KEY_PLATFORM_LIVE_SERVICE_URL, "").orEmpty().trim(),
             experimentalAdSkipEnabled = prefs.getBoolean(KEY_EXPERIMENTAL_AD_SKIP, true),
             mp2AudioEnabled = prefs.getBoolean(KEY_MP2_AUDIO_ENABLED, true),
             showPlaybackClock = prefs.getBoolean(KEY_SHOW_PLAYBACK_CLOCK, true),
@@ -103,6 +104,7 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             .putInt(KEY_DANMAKU_FONT_SIZE_SP, settings.danmakuFontSizeSp)
             .putInt(KEY_DANMAKU_ALPHA_PERCENT, settings.danmakuAlphaPercent)
             .putInt(KEY_DANMAKU_AREA_PERCENT, settings.danmakuAreaPercent)
+            .putString(KEY_PLATFORM_LIVE_SERVICE_URL, settings.platformLiveServiceUrl.trim())
             .putString(KEY_PLAYBACK_BUFFER_SETTINGS, json.encodeToString(settings.playbackBufferSettings.normalized()))
             .putBoolean(KEY_EXPERIMENTAL_AD_SKIP, settings.experimentalAdSkipEnabled)
             .putBoolean(KEY_MP2_AUDIO_ENABLED, settings.mp2AudioEnabled)
@@ -165,6 +167,7 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
         const val KEY_DANMAKU_FONT_SIZE_SP = "danmaku_font_size_sp"
         const val KEY_DANMAKU_ALPHA_PERCENT = "danmaku_alpha_percent"
         const val KEY_DANMAKU_AREA_PERCENT = "danmaku_area_percent"
+        const val KEY_PLATFORM_LIVE_SERVICE_URL = "platform_live_service_url"
         const val KEY_PLAYBACK_BUFFER_SETTINGS = "playback_buffer_settings"
         const val KEY_EXPERIMENTAL_AD_SKIP = "experimental_ad_skip"
         const val KEY_MP2_AUDIO_ENABLED = "mp2_audio_enabled"

@@ -68,7 +68,8 @@ internal fun LiveDanmakuOverlay(
     fontSizeSp: Int = 21,
     alphaPercent: Int = 100,
     areaPercent: Int = 50,
-    client: LiveDanmakuClient = remember { DefaultLiveDanmakuClient() },
+    serviceUrl: String = com.tvbox.app.BuildConfig.PLATFORM_LIVE_SERVICE_URL,
+    client: LiveDanmakuClient = remember(serviceUrl) { DefaultLiveDanmakuClient(serviceUrl = serviceUrl) },
 ) {
     if (!enabled || !client.supports(site) || roomId.isBlank()) return
     val flow = remember(site, roomId, client) { client.observeRoom(site, roomId) }

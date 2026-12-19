@@ -45,7 +45,7 @@ import com.tvbox.app.ui.components.PageSurface
 private const val OPEN_SOURCE_PROJECT_URL = "https://github.com/ZxxXinI/tvbox"
 
 private enum class SettingsEditor {
-    Device, Theme, Font, Intro, LiveStartLine, PlaybackBuffer, Decoder, Statistics, ClearStatistics, Provider,
+    Device, Theme, Font, Intro, LiveStartLine, LiveServer, PlaybackBuffer, Decoder, Statistics, ClearStatistics, Provider,
 }
 
 @Composable
@@ -142,6 +142,47 @@ internal fun SettingsScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
                 if (it) "切到频道时从上次播放成功的线路开始" else "切到频道时总是从线路 1（速度最快的）开始"
             },
         )
+        SettingsEditor.LiveServer -> {
+            val defaultUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL.trim()
+            val initialUrl = settings.platformLiveServiceUrl.trim().ifBlank { defaultUrl }
+            var draft by remember(initialUrl) { mutableStateOf(initialUrl) }
+            AlertDialog(
+                onDismissRequest = dismiss,
+                title = { Text("短视频 / 平台直播服务器") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            "用于平台直播（斗鱼/虎牙/B站/抖音/快手/小红书）和短视频解析。默认地址：$defaultUrl",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = draft,
+                            onValueChange = { draft = it },
+                            singleLine = true,
+                            label = { Text("服务器地址") },
+                            placeholder = { Text(defaultUrl.ifBlank { "http://192.168.1.9:8868" }) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (defaultUrl.isNotBlank()) {
+                            SettingsActionButton("恢复默认", {
+                                actions.updatePlatformLiveServiceUrl("")
+                                dismiss()
+                            })
+                        }
+                        SettingsActionButton("保存", {
+                            actions.updatePlatformLiveServiceUrl(draft)
+                            dismiss()
+                        }, selected = true)
+                    }
+                },
+                dismissButton = { SettingsActionButton("取消", dismiss) },
+            )
+        }
         SettingsEditor.PlaybackBuffer -> PlaybackBufferSettingsDialog(
             current = settings.playbackBufferSettings,
             onDismiss = dismiss,
@@ -320,6 +361,15 @@ internal fun SettingsScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
                             "电视直播起始线路",
                             if (settings.liveStartFromRememberedLine) "上次的线路" else "线路 1",
                         ) { editor = SettingsEditor.LiveStartLine }
+                    }
+                    SettingsGroup("短视频 / 平台直播") {
+                        val effectiveServer = settings.platformLiveServiceUrl.trim()
+                            .ifBlank { BuildConfig.PLATFORM_LIVE_SERVICE_URL.trim() }
+                        SettingsRow(
+                            "解析服务器地址",
+                            effectiveServer.ifBlank { "未配置" },
+                            enabled = state.appSettingsLoaded,
+                        ) { editor = SettingsEditor.LiveServer }
                     }
                     SettingsGroup("大模型") {
                         SettingsRow("服务商", provider.name, modifier = Modifier.focusRequester(aiProviderFocus)) {

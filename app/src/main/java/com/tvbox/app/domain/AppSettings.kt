@@ -23,6 +23,8 @@ data class AppSettings(
     val danmakuFontSizeSp: Int = 21,
     val danmakuAlphaPercent: Int = 100,
     val danmakuAreaPercent: Int = 50,
+    // 短视频 / 平台直播解析服务器地址（留空则使用构建时默认地址，即 Mac mini）
+    val platformLiveServiceUrl: String = "",
     val experimentalAdSkipEnabled: Boolean = true,
     val videoDecoderMode: VideoDecoderMode = VideoDecoderMode.Auto,
     val mp2AudioEnabled: Boolean = true,

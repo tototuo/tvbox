@@ -382,6 +382,10 @@ class TvBoxViewModel(
     private val _state = MutableStateFlow(TvBoxUiState(defaultAiApiKey = defaultAiApiKey))
     val state: StateFlow<TvBoxUiState> = _state.asStateFlow()
 
+    /** 当前生效的短视频 / 平台直播解析服务器地址（设置项优先，留空回退构建默认值，即 Mac mini）。 */
+    private val effectivePlatformLiveServiceUrl: String
+        get() = _state.value.appSettings.platformLiveServiceUrl.trim().ifBlank { platformLiveServiceUrl.trim() }
+
     private var homeJob: Job? = null
     private var homeSourceProbeJob: Job? = null
     private var videoSourceSyncJob: Job? = null
@@ -775,9 +779,9 @@ class TvBoxViewModel(
                 platformLiveStream = null,
             )
         }
-        if (platformLiveServiceUrl.isBlank()) {
+        if (effectivePlatformLiveServiceUrl.isBlank()) {
             _state.update {
-                it.copy(platformLiveError = "测试服务未配置，请使用 TVBOX_PLATFORM_LIVE_SERVICE_URL 构建 APK")
+                it.copy(platformLiveError = "解析服务未配置，请在「设置 → 短视频 / 平台直播」填写服务器地址")
             }
         } else if (_state.value.platformLiveSites.isEmpty()) {
             loadPlatformLiveSites()
@@ -828,7 +832,7 @@ class TvBoxViewModel(
     }
 
     private fun refreshXhsLoginStatus(loadFeedIfLoggedIn: Boolean = false) {
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         _state.update { it.copy(xhsLoginError = null) }
         viewModelScope.launch {
             runCatching { shortVideoRepository.loginStatus(serviceUrl) }
@@ -842,7 +846,7 @@ class TvBoxViewModel(
 
     fun loadMoreShortVideos() {
         if (shortVideoFeedJob?.isActive == true) return
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         val platform = _state.value.shortVideoPlatform
         _state.update { it.copy(shortVideoLoading = true, shortVideoError = null) }
         shortVideoFeedJob = viewModelScope.launch {
@@ -899,7 +903,7 @@ class TvBoxViewModel(
     private fun resolveCurrentShortVideo() {
         val state = _state.value
         val item = state.shortVideos.getOrNull(state.shortVideoIndex) ?: return
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         shortVideoPlayJob?.cancel()
         val platform = state.shortVideoPlatform
         loadShortVideoDanmaku(item, platform)
@@ -928,7 +932,7 @@ class TvBoxViewModel(
 
     private fun reportShortVideoHistory(item: ShortVideoItem, platform: ShortVideoPlatform) {
         if (!platform.supportsHistoryReport) return
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         viewModelScope.launch {
             runCatching { shortVideoRepository.reportHistory(serviceUrl, item, platform) }
         }
@@ -940,7 +944,7 @@ class TvBoxViewModel(
             _state.update { it.copy(shortVideoDanmaku = emptyList()) }
             return
         }
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         shortVideoDanmakuJob = viewModelScope.launch {
             val list = runCatching { shortVideoRepository.danmaku(serviceUrl, item, platform) }.getOrDefault(emptyList())
             if (_state.value.shortVideos.getOrNull(_state.value.shortVideoIndex)?.id == item.id) {
@@ -952,7 +956,7 @@ class TvBoxViewModel(
     private fun prefetchShortVideo(index: Int) {
         val item = _state.value.shortVideos.getOrNull(index) ?: return
         if (item.id in shortVideoPlayCache) return
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         val platform = _state.value.shortVideoPlatform
         viewModelScope.launch {
             runCatching { shortVideoRepository.play(serviceUrl, item, platform) }
@@ -1013,7 +1017,7 @@ class TvBoxViewModel(
         if (!state.shortVideoPlatform.supportsHistoryList) return
         if (shortVideoHistoryJob?.isActive == true) return
         if (state.shortVideoHistory.isNotEmpty() && state.shortVideoHistoryCursor.isBlank()) return
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         val platform = state.shortVideoPlatform
         val cursor = state.shortVideoHistoryCursor
         _state.update { it.copy(shortVideoHistoryLoading = true, shortVideoHistoryError = null) }
@@ -1071,7 +1075,7 @@ class TvBoxViewModel(
         val item = state.shortVideos.getOrNull(state.shortVideoIndex) ?: return
         if (shortVideoCommentsJob?.isActive == true) return
         if (state.shortVideoComments.isNotEmpty() && !state.shortVideoCommentsHasMore) return
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         _state.update { it.copy(shortVideoCommentsLoading = true, shortVideoCommentsError = null) }
         val platform = state.shortVideoPlatform
         shortVideoCommentsJob = viewModelScope.launch {
@@ -1110,7 +1114,7 @@ class TvBoxViewModel(
         val updated = play.copy(coined = true)
         shortVideoPlayCache[item.id] = updated
         _state.update { it.copy(shortVideoPlay = updated, shortVideoError = null) }
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         viewModelScope.launch {
             runCatching { shortVideoRepository.interact(serviceUrl, item, "coin", platform) }
                 .onFailure { error ->
@@ -1142,7 +1146,7 @@ class TvBoxViewModel(
         )
         shortVideoPlayCache[item.id] = updated
         _state.update { it.copy(shortVideoPlay = updated, shortVideoError = null) }
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         viewModelScope.launch {
             runCatching { shortVideoRepository.interact(serviceUrl, item, "triple", platform) }
                 .onFailure { error ->
@@ -1175,7 +1179,7 @@ class TvBoxViewModel(
             on -> "like"
             else -> "unlike"
         }
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         viewModelScope.launch {
             runCatching { shortVideoRepository.interact(serviceUrl, item, action, platform) }
                 .onFailure { error ->
@@ -1203,7 +1207,7 @@ class TvBoxViewModel(
             )
         }
         if (showAccountOnly) return
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         xhsLoginJob = viewModelScope.launch {
             try {
                 repeat(BILIBILI_QR_MAX_ROUNDS) {
@@ -1252,7 +1256,7 @@ class TvBoxViewModel(
     }
 
     fun logoutXhs() {
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         viewModelScope.launch {
             runCatching { shortVideoRepository.logout(serviceUrl) }
             shortVideoPlayCache.clear()
@@ -2801,6 +2805,21 @@ class TvBoxViewModel(
         _state.update { it.copy(appSettings = settings) }
     }
 
+    /** 更新短视频 / 平台直播解析服务器地址；留空表示恢复构建默认（Mac mini）。 */
+    fun updatePlatformLiveServiceUrl(rawUrl: String) {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        val normalized = when {
+            trimmed.isBlank() -> ""
+            trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            else -> "http://$trimmed"
+        }
+        val stored = if (normalized == platformLiveServiceUrl.trim().trimEnd('/')) "" else normalized
+        if (_state.value.appSettings.platformLiveServiceUrl == stored) return
+        val settings = _state.value.appSettings.copy(platformLiveServiceUrl = stored)
+        saveSettings(settings)
+        _state.update { it.copy(appSettings = settings) }
+    }
+
     fun playNextLiveChannel() = moveLiveChannel(1)
 
     fun playPreviousLiveChannel() = moveLiveChannel(-1)
@@ -2882,7 +2901,7 @@ class TvBoxViewModel(
                 platformLiveRoomQuery = "",
                 platformLiveRoomPage = 1,
                 platformLiveRoomPageCount = 1,
-                platformLiveLoading = platformLiveServiceUrl.isNotBlank(),
+                platformLiveLoading = effectivePlatformLiveServiceUrl.isNotBlank(),
                 platformLiveLoadingMore = false,
                 platformLiveLoadMoreFailed = false,
                 platformLiveError = null,
@@ -2894,7 +2913,7 @@ class TvBoxViewModel(
     }
 
     fun refreshBilibiliLoginStatus() {
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         if (serviceUrl.isBlank()) return
         _state.update { it.copy(bilibiliLogin = null, bilibiliLoginStatusError = null) }
         viewModelScope.launch {
@@ -2922,7 +2941,7 @@ class TvBoxViewModel(
             )
         }
         if (showAccountOnly) return
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         bilibiliLoginJob = viewModelScope.launch {
             try {
                 repeat(BILIBILI_QR_MAX_ROUNDS) {
@@ -2966,7 +2985,7 @@ class TvBoxViewModel(
     }
 
     fun logoutBilibili() {
-        val serviceUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL
+        val serviceUrl = effectivePlatformLiveServiceUrl
         viewModelScope.launch {
             runCatching { platformLiveRepository.bilibiliLogout(serviceUrl) }
                 .onFailure { error -> _state.update { it.copy(bilibiliLoginMessage = error.userMessage()) } }
@@ -3022,7 +3041,7 @@ class TvBoxViewModel(
     }
 
     private fun refreshPlatformLiveFavoriteStatuses() {
-        val serviceUrl = platformLiveServiceUrl
+        val serviceUrl = effectivePlatformLiveServiceUrl
         val favorites = _state.value.platformLiveFavorites
         if (serviceUrl.isBlank() || favorites.isEmpty()) return
         platformLiveJob?.cancel()
@@ -3129,7 +3148,7 @@ class TvBoxViewModel(
                 platformLiveRoomIndex = 0,
                 platformLiveRoomPage = 1,
                 platformLiveRoomPageCount = 1,
-                platformLiveLoading = platformLiveServiceUrl.isNotBlank(),
+                platformLiveLoading = effectivePlatformLiveServiceUrl.isNotBlank(),
                 platformLiveLoadingMore = false,
                 platformLiveError = null,
                 platformLiveLoadMoreFailed = false,
@@ -3839,13 +3858,13 @@ class TvBoxViewModel(
     }
 
     private fun loadPlatformLiveSites() {
-        val serviceUrl = platformLiveServiceUrl
+        val serviceUrl = effectivePlatformLiveServiceUrl
         if (serviceUrl.isBlank()) {
             _state.update {
                 it.copy(
                     screen = TvScreen.PlatformLive,
                     platformLiveLoading = false,
-                    platformLiveError = "测试服务未配置，请使用 TVBOX_PLATFORM_LIVE_SERVICE_URL 构建 APK",
+                    platformLiveError = "解析服务未配置，请在「设置 → 短视频 / 平台直播」填写服务器地址",
                 )
             }
             return
@@ -3912,7 +3931,7 @@ class TvBoxViewModel(
     }
 
     private fun loadPlatformLiveCategories(site: PlatformLiveSite) {
-        val serviceUrl = platformLiveServiceUrl
+        val serviceUrl = effectivePlatformLiveServiceUrl
         if (serviceUrl.isBlank()) return
         platformLiveJob?.cancel()
         platformLiveJob = viewModelScope.launch {
@@ -3958,7 +3977,7 @@ class TvBoxViewModel(
 
     private fun loadPlatformLiveRooms(category: PlatformLiveCategory, reset: Boolean, maxPages: Int = 1) {
         val state = _state.value
-        val serviceUrl = platformLiveServiceUrl
+        val serviceUrl = effectivePlatformLiveServiceUrl
         val site = state.platformLiveSelectedSite ?: return
         if (serviceUrl.isBlank()) return
         val startPage = if (reset) 1 else state.platformLiveRoomPage + 1
@@ -4034,7 +4053,7 @@ class TvBoxViewModel(
         candidateIndex: Int = 0,
         isRecovery: Boolean = false,
     ) {
-        val serviceUrl = platformLiveServiceUrl
+        val serviceUrl = effectivePlatformLiveServiceUrl
         val state = _state.value
         val room = state.platformLiveRooms.getOrNull(state.platformLiveRoomIndex) ?: return
         if (serviceUrl.isBlank()) return

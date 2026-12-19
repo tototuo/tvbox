@@ -730,6 +730,8 @@ private fun PlatformLivePlayerScreen(
                 fontSizeSp = state.appSettings.danmakuFontSizeSp,
                 alphaPercent = state.appSettings.danmakuAlphaPercent,
                 areaPercent = state.appSettings.danmakuAreaPercent,
+                serviceUrl = state.appSettings.platformLiveServiceUrl.trim()
+                    .ifBlank { com.tvbox.app.BuildConfig.PLATFORM_LIVE_SERVICE_URL },
             )
         }
         if (danmakuSettingsVisible) {
