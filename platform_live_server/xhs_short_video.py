@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from platform_common import PlatformResolverError
+from platform_common import PlatformResolverError, rank_vod_urls_by_speed
 from short_video_base import ShortVideoProvider, SingleQueryFn
 
 DEFAULT_SPIDER_PATH = Path.home() / "Software" / "spider_xhs"
@@ -189,6 +189,12 @@ class XhsShortVideo(ShortVideoProvider):
             play = pick_video_stream(note.get("video") or {})
             if not play:
                 raise PlatformResolverError("这条笔记没有可播放的视频")
+            ranked_urls = rank_vod_urls_by_speed(
+                [str(play.get("url") or ""), *(play.get("backupUrls") or [])],
+                headers=PLAY_HEADERS,
+            )
+            if ranked_urls:
+                play = {**play, "url": ranked_urls[0], "backupUrls": ranked_urls[1:]}
             return {**play, **parse_interact(note.get("interact_info") or {}), "headers": PLAY_HEADERS}
 
     def comments(self, note_id: str, xsec_token: str, cursor: str = "") -> dict[str, object]:

@@ -11,7 +11,7 @@ from typing import Any
 
 import requests
 
-from platform_common import PlatformResolverError
+from platform_common import PlatformResolverError, rank_vod_urls_by_speed
 from short_video_base import ShortVideoProvider
 
 USER_AGENT = (
@@ -204,8 +204,12 @@ class BilibiliShortVideo(ShortVideoProvider):
         if not durl:
             raise PlatformResolverError("B站未返回可播放视频地址")
         first = durl[0]
-        url = str(first.get("url") or "").strip()
-        backups = [str(u).strip() for u in (first.get("backup_url") or []) if str(u).strip()]
+        raw_url = str(first.get("url") or "").strip()
+        raw_backups = [str(u).strip() for u in (first.get("backup_url") or []) if str(u).strip()]
+        play_headers = {"Referer": referer, "User-Agent": USER_AGENT}
+        ranked_urls = rank_vod_urls_by_speed([raw_url, *raw_backups], headers=play_headers)
+        url = ranked_urls[0] if ranked_urls else raw_url
+        backups = ranked_urls[1:] if len(ranked_urls) > 1 else []
         duration = int((data.get("timelength") or 0) / 1000)
         liked, collected, coined = self._archive_relation(bvid, referer)
         return {
@@ -214,7 +218,7 @@ class BilibiliShortVideo(ShortVideoProvider):
             "width": 0,
             "height": 0,
             "duration": duration,
-            "headers": {"Referer": referer, "User-Agent": USER_AGENT},
+            "headers": play_headers,
             "liked": liked,
             "collected": collected,
             "coined": coined,
