@@ -19,6 +19,7 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 )
 SESSION_TTL_SECONDS = 180.0
+QR_CACHE_REUSE_SECONDS = 90.0
 QR_WAIT_TIMEOUT_SECONDS = 25.0
 
 
@@ -41,6 +42,7 @@ class _DouyinQrSession:
     def __init__(self, key: str, on_cookie: Callable[[str], None]) -> None:
         self.key = key
         self.on_cookie = on_cookie
+        self.created_at = time.monotonic()
         self.ready_event = threading.Event()
         self.stop_event = threading.Event()
         self.qr_url: str = ""
@@ -49,6 +51,15 @@ class _DouyinQrSession:
         self.error: str = ""
         self._thread = threading.Thread(target=self._run, name=f"douyin-qr-{key[:6]}", daemon=True)
         self._thread.start()
+
+    def is_reusable(self) -> bool:
+        return (
+            bool(self.qr_url)
+            and self.state == "waiting"
+            and not self.stop_event.is_set()
+            and self._thread.is_alive()
+            and (time.monotonic() - self.created_at) < QR_CACHE_REUSE_SECONDS
+        )
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -211,8 +222,10 @@ class DouyinLogin:
             "message": "",
         }
 
-    def generate(self) -> dict[str, str]:
+    def generate(self, force: bool = False) -> dict[str, str]:
         with self._lock:
+            if not force and self._session is not None and self._session.is_reusable():
+                return {"url": self._session.qr_url, "qrcodeKey": self._session.key}
             if self._session is not None:
                 self._session.stop()
             key = uuid.uuid4().hex
