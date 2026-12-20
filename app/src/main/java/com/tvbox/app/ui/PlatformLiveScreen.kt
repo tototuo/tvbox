@@ -195,6 +195,11 @@ internal fun PlatformLiveRoomsPanel(
 ) {
     val gridState = rememberLazyGridState()
     val selectedRoomFocusRequester = remember { FocusRequester() }
+    val loadMoreTargetFocusRequester = remember { FocusRequester() }
+    val loadMoreCardFocusRequester = remember { FocusRequester() }
+    var pendingLoadMoreFocusIndex by remember(state.platformLiveSelectedSite?.id, state.platformLiveSelectedCategory?.id) {
+        mutableStateOf<Int?>(null)
+    }
     val query = state.platformLiveRoomQuery
     val searching = !favoritesMode && query.isNotBlank()
     val rooms = remember(state.platformLiveRooms, query) { state.visiblePlatformLiveRooms }
@@ -213,6 +218,19 @@ internal fun PlatformLiveRoomsPanel(
             displayedQuery = query
             if (error == null && !loading) gridState.scrollToItem(0)
         }
+    }
+    LaunchedEffect(rooms.size, state.platformLiveLoadingMore, pendingLoadMoreFocusIndex) {
+        val target = pendingLoadMoreFocusIndex ?: return@LaunchedEffect
+        if (state.platformLiveLoadingMore) return@LaunchedEffect
+        if (target < rooms.size) {
+            if (gridState.layoutInfo.visibleItemsInfo.none { it.index == target }) {
+                gridState.scrollToItem(target)
+            }
+            loadMoreTargetFocusRequester.requestPlayerControlFocus()
+        } else if (hasMore) {
+            loadMoreCardFocusRequester.requestPlayerControlFocus()
+        }
+        pendingLoadMoreFocusIndex = null
     }
     LaunchedEffect(roomGridReady, state.platformLiveRoomIndex) {
         if (!roomGridReady) return@LaunchedEffect
@@ -260,11 +278,15 @@ internal fun PlatformLiveRoomsPanel(
                             onToggleFavorite = { actions.togglePlatformLiveFavorite(room) },
                             favoritesMode = favoritesMode,
                             liveStatus = if (favoritesMode) state.platformLiveFavoriteStatuses[room.id] else null,
-                            modifier = if (index == selectedRoomIndex) {
-                                Modifier.focusRequester(selectedRoomFocusRequester)
-                            } else {
-                                Modifier
-                            },
+                            modifier = Modifier
+                                .then(
+                                    if (index == selectedRoomIndex) Modifier.focusRequester(selectedRoomFocusRequester)
+                                    else Modifier
+                                )
+                                .then(
+                                    if (index == pendingLoadMoreFocusIndex) Modifier.focusRequester(loadMoreTargetFocusRequester)
+                                    else Modifier
+                                ),
                         )
                     }
                     if (searching && rooms.isEmpty() && !state.platformLiveLoadingMore) {
@@ -285,7 +307,11 @@ internal fun PlatformLiveRoomsPanel(
                                     searching -> "继续搜索"
                                     else -> "已加载 ${state.platformLiveRoomPage}/${state.platformLiveRoomPageCount} 页"
                                 },
-                                onClick = actions::loadMorePlatformLiveRooms,
+                                onClick = {
+                                    pendingLoadMoreFocusIndex = rooms.size
+                                    actions.loadMorePlatformLiveRooms()
+                                },
+                                modifier = Modifier.focusRequester(loadMoreCardFocusRequester),
                             )
                         }
                     }
@@ -494,13 +520,18 @@ private fun PlatformLiveRoomCard(
 }
 
 @Composable
-private fun PlatformLiveLoadMoreCard(loading: Boolean, text: String, onClick: () -> Unit) {
+private fun PlatformLiveLoadMoreCard(
+    loading: Boolean,
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     // 和直播间卡片同样的结构和高度（16:9 区域 + 两行字）：加载后新房间正好填进这个位置，
     // 光标移过去不需要任何滚动
     var focused by remember { mutableStateOf(false) }
     val shape = MaterialTheme.shapes.medium
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .tvFocusScale(shape = shape)
             .clip(shape)
