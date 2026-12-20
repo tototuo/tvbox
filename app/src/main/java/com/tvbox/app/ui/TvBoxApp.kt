@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -819,6 +820,75 @@ internal fun PhoneConfigDialog(
     )
 }
 
+@Composable
+internal fun DouyinLoginDialog(
+    state: TvBoxUiState,
+    actions: TvBoxViewModel,
+) {
+    val qrUrl = state.douyinLoginQrUrl
+    AlertDialog(
+        onDismissRequest = actions::closeDouyinLoginDialog,
+        title = { Text("扫码登录抖音") },
+        text = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(220.dp)
+                        .background(Color.White, RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (qrUrl == null) {
+                        if (state.douyinLoginExpired) {
+                            Text("获取失败", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(44.dp),
+                                    strokeWidth = 4.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text("加载中…", color = Color.DarkGray, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    } else {
+                        val qrBitmap = remember(qrUrl) { createQrBitmap(qrUrl, 320) }
+                        Image(bitmap = qrBitmap.asImageBitmap(), contentDescription = "抖音登录二维码", modifier = Modifier.fillMaxSize())
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(text = "打开抖音 App → 扫一扫", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "登录后抖音直播可解锁原画 / 蓝光画质。登录信息只保存在解析服务那台电脑上，不在电视里。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.douyinLoginMessage.isNotBlank()) {
+                        Text(
+                            text = state.douyinLoginMessage,
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            SettingsActionButton(text = "关闭", onClick = actions::closeDouyinLoginDialog)
+        },
+        dismissButton = {
+            if (state.douyinLoginExpired) {
+                SettingsActionButton(text = "刷新二维码", onClick = actions::openDouyinLoginDialog)
+            }
+        },
+    )
+}
+
 /** B站扫码登录：未登录显示官方二维码；已登录显示账号和“退出登录”。 */
 @Composable
 internal fun BilibiliLoginDialog(
@@ -845,7 +915,17 @@ internal fun BilibiliLoginDialog(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (qrUrl == null) {
-                            Text("…", color = Color.Black)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(44.dp),
+                                    strokeWidth = 4.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text("加载中…", color = Color.DarkGray, style = MaterialTheme.typography.bodySmall)
+                            }
                         } else {
                             val qrBitmap = remember(qrUrl) { createQrBitmap(qrUrl, 320) }
                             Image(bitmap = qrBitmap.asImageBitmap(), contentDescription = "B站登录二维码", modifier = Modifier.fillMaxSize())

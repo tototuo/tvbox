@@ -142,7 +142,13 @@ class DouyinResolver:
                         cover=self._partition_image(child_partition) or self._partition_image(partition),
                     ),
                 )
-        return self._dedupe_parents(parents), self._dedupe_categories(categories)
+        deduped_parents = self._dedupe_parents(parents)
+        deduped_categories = self._dedupe_categories(categories)
+        # 默认优先展示「游戏」分栏
+        deduped_parents.sort(key=lambda p: 0 if "游戏" in p.name else 1)
+        parent_order = {p.id: idx for idx, p in enumerate(deduped_parents)}
+        deduped_categories.sort(key=lambda c: parent_order.get(c.parent_id, len(parent_order)))
+        return deduped_parents, deduped_categories
 
     def get_category_rooms(self, category_id: str, page: int) -> LiveRoomsPage:
         partition_id, partition_type = self._split_category_id(category_id)
@@ -359,7 +365,7 @@ class DouyinResolver:
             candidates = self._url_candidates(urls)
             if candidates:
                 groups[level] = (name, candidates)
-                score = self._declared_score(main.get("sdk_params"))
+                score = self._declared_score(main.get("sdk_params"), sdk_key=sdk_key)
                 if score:
                     scores[level] = score
         if not groups:
@@ -369,15 +375,19 @@ class DouyinResolver:
         if not groups:
             return [], ""
         if scores:
-            # 分辨率、码率最高的那档；参数一样（同一路流）时用等级低的名字，标签才不夸大
-            best_level = max(scores, key=lambda level: (scores[level][0], scores[level][1], -level))
+            # 真正的直出原画（sdk_key=origin 且未填转码 resolution）画质高于所有 720p/1080p 转码档；
+            # 若未登录被降级，抖音会在 origin 里填入转码后的 resolution（如 1280x720），此时按像素+码率择优
+            best_level = max(
+                scores,
+                key=lambda level: (scores[level][0], scores[level][1], scores[level][2], -level),
+            )
         else:
             best_level = max(groups)
         name, candidates = groups[best_level]
         return candidates, name
 
     @staticmethod
-    def _declared_score(sdk_params: object) -> tuple[int, int] | None:
+    def _declared_score(sdk_params: object, sdk_key: str = "") -> tuple[int, int, int] | None:
         """stream_data 里每档的 sdk_params：{"resolution": "1920x1080", "vbitrate": 8000000, ...}。"""
         if isinstance(sdk_params, str):
             try:
@@ -386,13 +396,15 @@ class DouyinResolver:
                 return None
         if not isinstance(sdk_params, dict):
             return None
-        width, _, height = str(sdk_params.get("resolution") or "").partition("x")
+        raw_res = str(sdk_params.get("resolution") or "").strip()
+        width, _, height = raw_res.partition("x")
         pixels = int(width) * int(height) if width.isdigit() and height.isdigit() else 0
         try:
             bitrate = int(sdk_params.get("vbitrate") or 0)
         except (TypeError, ValueError):
             bitrate = 0
-        return (pixels, bitrate) if pixels or bitrate else None
+        is_passthrough_origin = 1 if (sdk_key.lower() == "origin" and not raw_res and bitrate > 0) else 0
+        return (is_passthrough_origin, pixels, bitrate) if (is_passthrough_origin or pixels or bitrate) else None
 
     def _fallback_quality_groups(self, room: dict, qualities: list[object]) -> dict[int, tuple[str, list[LiveStreamCandidate]]]:
         stream_url = room.get("stream_url") if isinstance(room.get("stream_url"), dict) else {}

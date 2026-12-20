@@ -97,6 +97,9 @@ fun PlatformLiveScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
     if (state.bilibiliLoginDialogVisible) {
         BilibiliLoginDialog(state = state, actions = actions)
     }
+    if (state.douyinLoginDialogVisible) {
+        DouyinLoginDialog(state = state, actions = actions)
+    }
     if (state.platformLiveDestination == PlatformLiveDestination.Player) {
         PlatformLivePlayerScreen(state, actions)
     } else {
@@ -109,6 +112,17 @@ fun PlatformLiveScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
 internal fun PlatformLiveAccountsDialog(state: TvBoxUiState, actions: TvBoxViewModel, onDismiss: () -> Unit) {
     val login = state.bilibiliLogin
     val (bilibiliStatus, bilibiliColor) = bilibiliLoginStatusLine(login, state.bilibiliLoginStatusError)
+    val douyin = state.douyinLogin
+    val (douyinStatus, douyinColor) = when {
+        state.douyinLoginStatusError != null -> "状态查询失败：${state.douyinLoginStatusError}" to MaterialTheme.colorScheme.error
+        douyin == null -> "正在检测 Cookie..." to MaterialTheme.colorScheme.onSurfaceVariant
+        douyin.loggedIn -> {
+            val exp = douyin.expireDate.takeIf { it.isNotBlank() }?.let { "（有效期至 $it）" }.orEmpty()
+            "已登录 · 已解锁原画 / 蓝光$exp" to Color(0xFF4ADE80)
+        }
+        douyin.expired -> "Cookie 已过期（请更新服务端 douyin_cookie.txt）" to MaterialTheme.colorScheme.error
+        else -> "未登录（仅支持部分超清/高清，可在服务端配置 douyin_cookie.txt）" to MaterialTheme.colorScheme.onSurfaceVariant
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("账号管理") },
@@ -124,14 +138,24 @@ internal fun PlatformLiveAccountsDialog(state: TvBoxUiState, actions: TvBoxViewM
                     SettingsActionButton(text = "重新检测", onClick = actions::refreshBilibiliLoginStatus)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                LiveAccountBlock(platform = "抖音", status = douyinStatus, statusColor = douyinColor) {
+                    if (douyin?.loggedIn == true) {
+                        SettingsActionButton(text = "扫码换号", onClick = actions::openDouyinLoginDialog)
+                        SettingsActionButton(text = "退出登录", onClick = actions::logoutDouyin)
+                    } else {
+                        SettingsActionButton(text = "扫码登录", onClick = actions::openDouyinLoginDialog)
+                    }
+                    SettingsActionButton(text = "重新检测", onClick = actions::refreshDouyinLoginStatus)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                 LiveAccountBlock(
-                    platform = "斗鱼 · 虎牙 · 抖音 · 快手",
+                    platform = "斗鱼 · 虎牙 · 快手",
                     status = "未实现（不登录也能看，部分平台画质受限）",
                     statusColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                 Text(
-                    text = "登录后 B站直播可以看原画 / 蓝光。登录信息只保存在解析服务那台电脑上；切换账号扫码成功后才替换当前账号。",
+                    text = "登录后 B站 / 抖音直播可以看原画 / 蓝光。登录信息只保存在解析服务那台电脑上。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )

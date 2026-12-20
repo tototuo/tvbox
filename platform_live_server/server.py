@@ -36,6 +36,7 @@ import shutil
 import tvbox_live_sync
 from bilibili_login import BilibiliLogin
 from bilibili_short_video import BilibiliShortVideo
+from douyin_login import DouyinLogin
 from short_video_base import ShortVideoProvider
 from tv_remote import REMOTE_HTML, TvRemoteController
 from xhs_live_resolver import XhsLiveResolver
@@ -64,6 +65,7 @@ BILIBILI_COOKIE_PATH = Path(__file__).with_name("bilibili_cookie.txt")
 XHS_COOKIE_PATH = Path(__file__).with_name("xhs_cookie.txt")  # 小红书扫码登录后的 Cookie（600，.gitignore）
 # 电视直播源同步的开关和参数（不存在就不开启）；示例见 live_sync.example.json
 LIVE_SYNC_CONFIG_PATH = Path(__file__).with_name("live_sync.json")
+DOUYIN_COOKIE_PATH = Path(__file__).with_name("douyin_cookie.txt")
 LIVE_SYNC_FILES = ("live.txt", "live.status.json")
 CATEGORY_CACHE_SECONDS = 600
 
@@ -300,7 +302,12 @@ class LiveService:
             ),
             "douyin": DouyinResolver(
                 timeout_seconds=request_timeout_seconds,
-                cookie=os.environ.get("TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE", ""),
+                cookie=(
+                    DOUYIN_COOKIE_PATH.read_text(encoding="utf-8").strip()
+                    if DOUYIN_COOKIE_PATH.is_file()
+                    else ""
+                )
+                or os.environ.get("TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE", ""),
             ),
             "kuaishou": KuaishouResolver(
                 timeout_seconds=request_timeout_seconds,
@@ -316,7 +323,12 @@ class LiveService:
         self.bili_video = BilibiliShortVideo(BILIBILI_COOKIE_PATH, timeout_seconds=request_timeout_seconds)
         self.douyin_video = DouyinShortVideo(
             timeout_seconds=request_timeout_seconds,
-            cookie=os.environ.get("TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE", ""),
+            cookie=(
+                DOUYIN_COOKIE_PATH.read_text(encoding="utf-8").strip()
+                if DOUYIN_COOKIE_PATH.is_file()
+                else ""
+            )
+            or os.environ.get("TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE", ""),
         )
         self.short_video_providers: dict[str, ShortVideoProvider] = {
             "xhs": self.xhs,
@@ -332,6 +344,17 @@ class LiveService:
         saved = self.bilibili_login.saved_cookie()
         if saved:
             self.adapters["bilibili"].cookie = saved
+        self.douyin_login = DouyinLogin(
+            cookie_path=DOUYIN_COOKIE_PATH,
+            on_cookie_changed=self._set_douyin_cookie,
+        )
+        saved_douyin = self.douyin_login.saved_cookie()
+        if saved_douyin:
+            self._set_douyin_cookie(saved_douyin)
+
+    def _set_douyin_cookie(self, cookie: str) -> None:
+        self.adapters["douyin"].cookie = cookie
+        self.douyin_video.cookie = cookie
 
     def _set_bilibili_cookie(self, cookie: str) -> None:
         self.adapters["bilibili"].cookie = cookie or os.environ.get("TVBOX_PLATFORM_LIVE_BILIBILI_COOKIE", "").strip()
@@ -621,6 +644,22 @@ def create_handler(service: LiveService):
                     return
                 if request.path.startswith("/tvbox/"):
                     self._write_live_sync_file(request.path.removeprefix("/tvbox/"))
+                    return
+                if request.path == "/v1/douyin/login/status":
+                    self._write_json(HTTPStatus.OK, service.douyin_login.status())
+                    return
+                if request.path == "/v1/douyin/login/qrcode":
+                    self._write_json(HTTPStatus.OK, service.douyin_login.generate())
+                    return
+                if request.path == "/v1/douyin/login/poll":
+                    self._write_json(
+                        HTTPStatus.OK,
+                        service.douyin_login.poll(self._single_query(query, "key")),
+                    )
+                    return
+                if request.path == "/v1/douyin/login/logout":
+                    service.douyin_login.logout()
+                    self._write_json(HTTPStatus.OK, {"loggedIn": False})
                     return
                 if request.path.startswith("/v1/"):
                     parts = request.path.removeprefix("/v1/").split("/", 1)

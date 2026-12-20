@@ -20,3 +20,4 @@ platform_live_server/live_sync.json
 platform_live_server/data/
 platform_live_server/.extra-cache/
 platform_live_server/xhs_cookie.txt
+platform_live_server/douyin_cookie.txt

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tvbox.app.data.AppSettingsRepository
 import com.tvbox.app.data.BilibiliLoginStatus
+import com.tvbox.app.data.DouyinLoginStatus
 import com.tvbox.app.data.DefaultShortVideoRepository
 import com.tvbox.app.data.ShortVideoComment
 import com.tvbox.app.data.ShortVideoDanmakuItem
@@ -245,6 +246,13 @@ data class TvBoxUiState(
     val bilibiliLoginQrUrl: String? = null,
     val bilibiliLoginMessage: String = "",
     val bilibiliLoginSwitching: Boolean = false, // 已登录时扫码换号：扫码成功才替换，关掉弹框保持原账号
+    // 抖音直播 Cookie 状态（存放在解析服务端的 douyin_cookie.txt，用于解锁原画/蓝光）
+    val douyinLogin: DouyinLoginStatus? = null,
+    val douyinLoginStatusError: String? = null,
+    val douyinLoginDialogVisible: Boolean = false,
+    val douyinLoginQrUrl: String? = null,
+    val douyinLoginMessage: String = "",
+    val douyinLoginExpired: Boolean = false,
     // 短视频：先选来源（小红书 / 抖音），目前只实现了小红书
     val shortVideoSourceSelected: Boolean = false,
     val shortVideoPlatform: ShortVideoPlatform = ShortVideoPlatform.Xiaohongshu,
@@ -405,6 +413,7 @@ class TvBoxViewModel(
     private var platformLiveRecoveryInProgress = false
     private val platformLiveFavoritesMutex = Mutex()
     private var bilibiliLoginJob: Job? = null
+    private var douyinLoginJob: Job? = null
     private val shortVideoRepository: ShortVideoRepository = DefaultShortVideoRepository()
     private var xhsLoginJob: Job? = null
     private var shortVideoFeedJob: Job? = null
@@ -771,6 +780,7 @@ class TvBoxViewModel(
 
     fun openPlatformLive() {
         refreshBilibiliLoginStatus() // 直播首页的“账号管理”要显示 B站 Cookie 是否有效
+        refreshDouyinLoginStatus()
         _state.update {
             it.copy(
                 screen = TvScreen.PlatformLive,
@@ -2920,6 +2930,113 @@ class TvBoxViewModel(
             runCatching { platformLiveRepository.bilibiliLoginStatus(serviceUrl) }
                 .onSuccess { status -> _state.update { it.copy(bilibiliLogin = status) } }
                 .onFailure { error -> _state.update { it.copy(bilibiliLoginStatusError = error.userMessage()) } }
+        }
+    }
+
+    fun refreshDouyinLoginStatus() {
+        val serviceUrl = effectivePlatformLiveServiceUrl
+        if (serviceUrl.isBlank()) return
+        _state.update { it.copy(douyinLogin = null, douyinLoginStatusError = null) }
+        viewModelScope.launch {
+            runCatching { platformLiveRepository.douyinLoginStatus(serviceUrl) }
+                .onSuccess { status -> _state.update { it.copy(douyinLogin = status) } }
+                .onFailure { error -> _state.update { it.copy(douyinLoginStatusError = error.userMessage()) } }
+        }
+    }
+
+    fun logoutDouyin() {
+        val serviceUrl = effectivePlatformLiveServiceUrl
+        if (serviceUrl.isBlank()) return
+        viewModelScope.launch {
+            runCatching { platformLiveRepository.douyinLogout(serviceUrl) }
+                .onSuccess {
+                    _state.update {
+                        it.copy(
+                            douyinLogin = DouyinLoginStatus(loggedIn = false),
+                            douyinLoginStatusError = null,
+                        )
+                    }
+                }
+                .onFailure { error -> _state.update { it.copy(douyinLoginStatusError = error.userMessage()) } }
+        }
+    }
+
+    fun openDouyinLoginDialog() {
+        val serviceUrl = effectivePlatformLiveServiceUrl
+        if (serviceUrl.isBlank()) return
+        douyinLoginJob?.cancel()
+        _state.update {
+            it.copy(
+                douyinLoginDialogVisible = true,
+                douyinLoginQrUrl = null,
+                douyinLoginExpired = false,
+                douyinLoginMessage = "正在通过服务端获取抖音登录二维码（约 5–10 秒）…",
+            )
+        }
+        douyinLoginJob = viewModelScope.launch {
+            try {
+                val qrcode = platformLiveRepository.douyinLoginQrcode(serviceUrl)
+                _state.update {
+                    it.copy(
+                        douyinLoginQrUrl = qrcode.url,
+                        douyinLoginMessage = "请用抖音 App 扫码，并在手机上确认登录",
+                    )
+                }
+                while (true) {
+                    delay(2_000L)
+                    val poll = runCatching { platformLiveRepository.douyinLoginPoll(serviceUrl, qrcode.qrcodeKey) }
+                        .getOrNull() ?: continue
+                    when (poll.state) {
+                        "waiting", "scanned" -> _state.update { it.copy(douyinLoginMessage = poll.message) }
+                        "expired" -> {
+                            _state.update { it.copy(douyinLoginExpired = true, douyinLoginMessage = poll.message) }
+                            return@launch
+                        }
+                        "success" -> {
+                            _state.update {
+                                it.copy(
+                                    douyinLoginDialogVisible = false,
+                                    douyinLoginQrUrl = null,
+                                    douyinLoginMessage = "",
+                                )
+                            }
+                            refreshDouyinLoginStatus()
+                            return@launch
+                        }
+                        else -> {
+                            _state.update {
+                                it.copy(
+                                    douyinLoginExpired = true,
+                                    douyinLoginMessage = poll.message.ifBlank { "抖音扫码失败" },
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.update {
+                    it.copy(
+                        douyinLoginExpired = true,
+                        douyinLoginMessage = error.userMessage(),
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeDouyinLoginDialog() {
+        douyinLoginJob?.cancel()
+        douyinLoginJob = null
+        _state.update {
+            it.copy(
+                douyinLoginDialogVisible = false,
+                douyinLoginQrUrl = null,
+                douyinLoginMessage = "",
+                douyinLoginExpired = false,
+            )
         }
     }
 

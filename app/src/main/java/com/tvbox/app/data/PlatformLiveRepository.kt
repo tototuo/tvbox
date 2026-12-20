@@ -40,6 +40,13 @@ interface PlatformLiveRepository {
     suspend fun bilibiliLoginPoll(serviceUrl: String, qrcodeKey: String): BilibiliLoginPoll =
         throw UnsupportedOperationException()
     suspend fun bilibiliLogout(serviceUrl: String): Unit = throw UnsupportedOperationException()
+    suspend fun douyinLoginStatus(serviceUrl: String): DouyinLoginStatus =
+        throw UnsupportedOperationException()
+    suspend fun douyinLoginQrcode(serviceUrl: String): BilibiliLoginQrcode =
+        throw UnsupportedOperationException()
+    suspend fun douyinLoginPoll(serviceUrl: String, qrcodeKey: String): BilibiliLoginPoll =
+        throw UnsupportedOperationException()
+    suspend fun douyinLogout(serviceUrl: String): Unit = throw UnsupportedOperationException()
     suspend fun getRoomStatuses(
         serviceUrl: String,
         rooms: List<PlatformLiveRoom>,
@@ -58,6 +65,15 @@ data class PlatformLiveRoomStatus(
 @Serializable
 private data class PlatformLiveRoomStatusesResponse(
     val statuses: Map<String, PlatformLiveRoomStatus> = emptyMap(),
+)
+
+@Serializable
+data class DouyinLoginStatus(
+    val loggedIn: Boolean = false,
+    val hasCookie: Boolean = false,
+    val expired: Boolean = false,
+    val expireDate: String = "",
+    val message: String = "",
 )
 
 @Serializable
@@ -221,6 +237,26 @@ class DefaultPlatformLiveRepository : PlatformLiveRepository {
 
     override suspend fun bilibiliLogout(serviceUrl: String) {
         withContext(Dispatchers.IO) { get(serviceUrl, "v1/bilibili/login/logout") }
+    }
+
+    override suspend fun douyinLoginStatus(serviceUrl: String): DouyinLoginStatus =
+        withContext(Dispatchers.IO) {
+            json.decodeFromString<DouyinLoginStatus>(get(serviceUrl, "v1/douyin/login/status"))
+        }
+
+    override suspend fun douyinLoginQrcode(serviceUrl: String): BilibiliLoginQrcode =
+        withContext(Dispatchers.IO) {
+            json.decodeFromString<BilibiliLoginQrcode>(get(serviceUrl, "v1/douyin/login/qrcode"))
+        }
+
+    override suspend fun douyinLoginPoll(serviceUrl: String, qrcodeKey: String): BilibiliLoginPoll =
+        withContext(Dispatchers.IO) {
+            val key = java.net.URLEncoder.encode(qrcodeKey, "UTF-8")
+            json.decodeFromString<BilibiliLoginPoll>(get(serviceUrl, "v1/douyin/login/poll?key=$key"))
+        }
+
+    override suspend fun douyinLogout(serviceUrl: String) {
+        withContext(Dispatchers.IO) { get(serviceUrl, "v1/douyin/login/logout") }
     }
 
     override suspend fun getRoomStatuses(
