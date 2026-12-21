@@ -60,6 +60,7 @@ from platform_common import (
 
 
 CATALOG_PATH = Path(__file__).with_name("catalog.json")
+SERVER_CONFIG_PATH = Path(__file__).with_name("config.json")
 # 电视上扫码登录 B站后的 Cookie（权限 600，已加入 .gitignore）
 BILIBILI_COOKIE_PATH = Path(__file__).with_name("bilibili_cookie.txt")
 XHS_COOKIE_PATH = Path(__file__).with_name("xhs_cookie.txt")  # 小红书扫码登录后的 Cookie（600，.gitignore）
@@ -284,8 +285,38 @@ class DouyuAdapter:
         }
 
 
+def load_server_config(config_path: Path) -> dict[str, object]:
+    """读取本机服务端配置（config.json），不存在或格式异常时返回默认空配置。"""
+    if not config_path.is_file():
+        return {}
+    try:
+        raw = json.loads(config_path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def is_remote_enabled(config: dict[str, object]) -> bool:
+    """电视遥控器服务默认关闭，需在 config.json 将 remote.enabled 设为 true 或设 TVBOX_REMOTE_ENABLED=1。"""
+    env_val = os.environ.get("TVBOX_REMOTE_ENABLED", "").strip().lower()
+    if env_val in {"1", "true", "yes", "on"}:
+        return True
+    if env_val in {"0", "false", "no", "off"}:
+        return False
+    remote_cfg = config.get("remote")
+    if isinstance(remote_cfg, dict):
+        return bool(remote_cfg.get("enabled", False))
+    return False
+
+
 class LiveService:
-    def __init__(self, catalog_path: Path, cache_seconds: int, request_timeout_seconds: int):
+    def __init__(
+        self,
+        catalog_path: Path,
+        cache_seconds: int,
+        request_timeout_seconds: int,
+        remote_enabled: bool = False,
+    ):
         self.catalog_path = catalog_path
         self.cache = StreamCache(cache_seconds=cache_seconds)
         self._category_cache: dict[str, tuple[float, dict[str, object]]] = {}
@@ -318,7 +349,7 @@ class LiveService:
         }
 
         self.live_sync = LiveSyncRunner.from_config(LIVE_SYNC_CONFIG_PATH)
-        self.tv_remote = TvRemoteController()
+        self.tv_remote = TvRemoteController() if remote_enabled else None
         self.xhs = XhsShortVideo(XHS_COOKIE_PATH)
         self.bili_video = BilibiliShortVideo(BILIBILI_COOKIE_PATH, timeout_seconds=request_timeout_seconds)
         self.douyin_video = DouyinShortVideo(
@@ -545,6 +576,9 @@ def create_handler(service: LiveService):
         def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
             request = urlparse(self.path)
             if request.path == "/v1/remote/stream/stop":
+                if service.tv_remote is None:
+                    self._write_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "遥控器服务未开启"})
+                    return
                 self._write_json(HTTPStatus.OK, service.tv_remote.stop_stream())
                 return
             self._write_json(HTTPStatus.METHOD_NOT_ALLOWED, {"error": "Method not allowed"})
@@ -557,6 +591,16 @@ def create_handler(service: LiveService):
                     self._write_json(
                         HTTPStatus.OK,
                         {"status": "ok", "service": SERVICE_NAME, "version": SERVICE_VERSION},
+                    )
+                    return
+                if (
+                    request.path in ("/remote", "/remote/")
+                    or request.path.startswith("/remote/icons/")
+                    or request.path.startswith("/v1/remote/")
+                ) and service.tv_remote is None:
+                    self._write_json(
+                        HTTPStatus.NOT_FOUND,
+                        {"ok": False, "error": "遥控器服务未开启（可在 config.json 中将 remote.enabled 设为 true）"},
                     )
                     return
                 if request.path in ("/remote", "/remote/"):
@@ -854,19 +898,28 @@ def main() -> None:
     parser.add_argument("--host", default="0.0.0.0", help="监听地址，默认允许局域网访问")
     parser.add_argument("--port", default=8868, type=int, help="监听端口，默认 8868")
     parser.add_argument("--catalog", default=str(CATALOG_PATH), help="频道目录 JSON 文件路径")
+    parser.add_argument("--config", default=str(SERVER_CONFIG_PATH), help="服务端功能开关配置文件路径（默认 config.json）")
     parser.add_argument("--cache-seconds", default=30, type=int, help="成功直链的短缓存时间")
     parser.add_argument("--timeout", default=10, type=int, help="请求斗鱼及验证 CDN 的超时秒数")
     args = parser.parse_args()
+
+    server_config = load_server_config(Path(args.config))
+    remote_enabled = is_remote_enabled(server_config)
 
     service = LiveService(
         catalog_path=Path(args.catalog),
         cache_seconds=max(0, args.cache_seconds),
         request_timeout_seconds=max(1, args.timeout),
+        remote_enabled=remote_enabled,
     )
     server = ThreadingHTTPServer((args.host, args.port), create_handler(service))
     if service.live_sync is not None:
         service.live_sync.start()
         print(f"电视直播源同步：每 {service.live_sync.interval_seconds // 60} 分钟检查，GET /tvbox/live.txt", flush=True)
+    if service.tv_remote is not None:
+        print("电视遥控器：已开启（GET /remote）", flush=True)
+    else:
+        print("电视遥控器：未开启（默认关闭，可在 config.json 中将 remote.enabled 设为 true 开启）", flush=True)
     print(f"{SERVICE_NAME} 已启动：http://{args.host}:{args.port}", flush=True)
     print("健康检查：GET /health", flush=True)
     print("频道目录：GET /v1/live/catalog", flush=True)
