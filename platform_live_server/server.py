@@ -316,6 +316,7 @@ class LiveService:
         cache_seconds: int,
         request_timeout_seconds: int,
         remote_enabled: bool = False,
+        config_path: Path = SERVER_CONFIG_PATH,
     ):
         self.catalog_path = catalog_path
         self.cache = StreamCache(cache_seconds=cache_seconds)
@@ -349,7 +350,7 @@ class LiveService:
         }
 
         self.live_sync = LiveSyncRunner.from_config(LIVE_SYNC_CONFIG_PATH)
-        self.tv_remote = TvRemoteController() if remote_enabled else None
+        self.tv_remote = TvRemoteController(config_path=config_path) if remote_enabled else None
         self.xhs = XhsShortVideo(XHS_COOKIE_PATH)
         self.bili_video = BilibiliShortVideo(BILIBILI_COOKIE_PATH, timeout_seconds=request_timeout_seconds)
         self.douyin_video = DouyinShortVideo(
@@ -903,7 +904,8 @@ def main() -> None:
     parser.add_argument("--timeout", default=10, type=int, help="请求斗鱼及验证 CDN 的超时秒数")
     args = parser.parse_args()
 
-    server_config = load_server_config(Path(args.config))
+    config_path = Path(args.config)
+    server_config = load_server_config(config_path)
     remote_enabled = is_remote_enabled(server_config)
 
     service = LiveService(
@@ -911,6 +913,7 @@ def main() -> None:
         cache_seconds=max(0, args.cache_seconds),
         request_timeout_seconds=max(1, args.timeout),
         remote_enabled=remote_enabled,
+        config_path=config_path,
     )
     server = ThreadingHTTPServer((args.host, args.port), create_handler(service))
     if service.live_sync is not None:

@@ -1,5 +1,6 @@
 {
   "remote": {
-    "enabled": false
+    "enabled": false,
+    "tv_ip": ""
   }
 }

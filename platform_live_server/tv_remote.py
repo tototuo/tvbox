@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import os
 import re
 import shutil
@@ -16,7 +17,7 @@ from typing import Any
 
 DEFAULT_TV_MAC = os.environ.get("TVBOX_REMOTE_TV_MAC", "64:ff:0a:51:04:95").strip().lower()
 DEFAULT_TV_PORT = 5555
-DEFAULT_IP_CONFIG_PATH = Path(__file__).resolve().parent / "tv_remote_ip.txt"
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
 _IPV4_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 
 # 严格白名单：只允许发送预定义的 Android KeyEvent，绝不拼接任意 shell 命令
@@ -267,11 +268,11 @@ class TvRemoteController:
         self,
         tv_mac: str = DEFAULT_TV_MAC,
         adb_bin: str | None = None,
-        ip_config_path: Path = DEFAULT_IP_CONFIG_PATH,
+        config_path: Path = DEFAULT_CONFIG_PATH,
     ) -> None:
         self.tv_mac = normalize_mac(tv_mac)
         self.adb_bin = adb_bin or shutil.which("adb") or "/opt/homebrew/bin/adb"
-        self.ip_config_path = ip_config_path
+        self.config_path = config_path
         self._lock = threading.Lock()
         self._configured_ip: str = self._load_configured_ip()
         self._tv_ip: str = self._configured_ip
@@ -305,7 +306,9 @@ class TvRemoteController:
 
     def _load_configured_ip(self) -> str:
         try:
-            raw = self.ip_config_path.read_text(encoding="utf-8").strip()
+            data = json.loads(self.config_path.read_text(encoding="utf-8"))
+            remote_cfg = data.get("remote") if isinstance(data, dict) else None
+            raw = str(remote_cfg.get("tv_ip") or "").strip() if isinstance(remote_cfg, dict) else ""
             return raw if _IPV4_RE.match(raw) else ""
         except Exception:
             return ""
@@ -319,10 +322,20 @@ class TvRemoteController:
             self._tv_ip = cleaned
             self._close_device()
             try:
-                if cleaned:
-                    self.ip_config_path.write_text(cleaned + "\n", encoding="utf-8")
-                elif self.ip_config_path.exists():
-                    self.ip_config_path.unlink()
+                data: dict[str, Any] = {}
+                if self.config_path.is_file():
+                    loaded = json.loads(self.config_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        data = loaded
+                remote_cfg = data.get("remote")
+                if not isinstance(remote_cfg, dict):
+                    remote_cfg = {"enabled": True}
+                    data["remote"] = remote_cfg
+                remote_cfg["tv_ip"] = cleaned
+                self.config_path.write_text(
+                    json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
             except Exception:
                 pass
         return self.status(force_reconnect=True)
