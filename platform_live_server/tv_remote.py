@@ -971,8 +971,13 @@ let screenOn = false;
 function startStream() {
   if (!screenOn || document.hidden) return;
   screenBadge.textContent = 'scrcpy · 15fps';
+  markActive();
   screenImg.src = '/v1/remote/stream?t=' + Date.now();
 }
+
+screenImg.addEventListener('load', () => {
+  if (screenOn) markActive();
+});
 
 function stopStream(notifyServer = true) {
   screenImg.src = '';
@@ -982,6 +987,11 @@ function stopStream(notifyServer = true) {
       navigator.sendBeacon('/v1/remote/stream/stop');
     } else {
       fetch('/v1/remote/stream/stop', { keepalive: true }).catch(() => {});
+    }
+    if (currentIp) {
+      clearTimeout(idleTimer);
+      dot.className = 'dot idle';
+      statusText.textContent = '待机 · ' + currentIp + '（按键自动连）';
     }
   }
 }
@@ -1027,10 +1037,12 @@ function markActive(ip) {
   dot.className = 'dot on';
   statusText.textContent = '已连接 · ' + currentIp;
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => {
-    dot.className = 'dot idle';
-    statusText.textContent = '待机 · ' + currentIp + '（按键自动连）';
-  }, idleTimeoutMs);
+  if (!screenOn) {
+    idleTimer = setTimeout(() => {
+      dot.className = 'dot idle';
+      statusText.textContent = '待机 · ' + currentIp + '（按键自动连）';
+    }, idleTimeoutMs);
+  }
 }
 
 function applyStatus(d) {
