@@ -542,6 +542,13 @@ class LiveService:
 
 def create_handler(service: LiveService):
     class LiveRequestHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+            request = urlparse(self.path)
+            if request.path == "/v1/remote/stream/stop":
+                self._write_json(HTTPStatus.OK, service.tv_remote.stop_stream())
+                return
+            self._write_json(HTTPStatus.METHOD_NOT_ALLOWED, {"error": "Method not allowed"})
+
         def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
             request = urlparse(self.path)
             query = parse_qs(request.query)
@@ -613,6 +620,37 @@ def create_handler(service: LiveService):
                         self._write_json(HTTPStatus.OK, service.tv_remote.send_text(text_val))
                     except (ValueError, RuntimeError) as error:
                         self._write_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(error)})
+                    return
+                if request.path == "/v1/remote/screen":
+                    try:
+                        png_bytes = service.tv_remote.screenshot()
+                        self.send_response(int(HTTPStatus.OK))
+                        self.send_header("Content-Type", "image/png")
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", str(len(png_bytes)))
+                        self.end_headers()
+                        self.wfile.write(png_bytes)
+                    except (ValueError, RuntimeError) as error:
+                        self._write_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(error)})
+                    return
+                if request.path == "/v1/remote/stream/stop":
+                    self._write_json(HTTPStatus.OK, service.tv_remote.stop_stream())
+                    return
+                if request.path == "/v1/remote/stream":
+                    self.send_response(int(HTTPStatus.OK))
+                    self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                    self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+                    self.send_header("Pragma", "no-cache")
+                    self.end_headers()
+                    stop_event = threading.Event()
+                    try:
+                        for chunk in service.tv_remote.iter_mjpeg_stream(stop_event):
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+                    finally:
+                        stop_event.set()
                     return
                 if request.path == "/v1/live/catalog":
                     self._write_json(
