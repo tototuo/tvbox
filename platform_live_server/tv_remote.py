@@ -15,7 +15,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-DEFAULT_TV_MAC = os.environ.get("TVBOX_REMOTE_TV_MAC", "64:ff:0a:51:04:95").strip().lower()
 DEFAULT_TV_PORT = 5555
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
 _IPV4_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
@@ -58,14 +57,6 @@ APP_PACKAGES: dict[str, tuple[str, str]] = {
     "bili": ("com.xiaodianshi.tv.yst", "B站"),
     "settings": ("com.android.tv.settings", "电视设置"),
 }
-
-_ARP_LINE_RE = re.compile(r"\((\d+\.\d+\.\d+\.\d+)\)\s+at\s+([0-9a-fA-F:]+)")
-
-
-def normalize_mac(mac: str) -> str:
-    parts = [p.zfill(2).lower() for p in mac.strip().split(":") if p]
-    return ":".join(parts) if len(parts) == 6 else mac.strip().lower()
-
 
 _ADB_OPEN = 0x4E45504F
 _ADB_OKAY = 0x59414B4F
@@ -266,11 +257,9 @@ class TvRemoteController:
 
     def __init__(
         self,
-        tv_mac: str = DEFAULT_TV_MAC,
         adb_bin: str | None = None,
         config_path: Path = DEFAULT_CONFIG_PATH,
     ) -> None:
-        self.tv_mac = normalize_mac(tv_mac)
         self.adb_bin = adb_bin or shutil.which("adb") or "/opt/homebrew/bin/adb"
         self.config_path = config_path
         self._lock = threading.Lock()
@@ -340,15 +329,6 @@ class TvRemoteController:
                 pass
         return self.status(force_reconnect=True)
 
-    def _run(self, args: list[str], timeout: float = 4.0) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            args,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-
     def _load_signer(self) -> list[Any]:
         from adb_shell.auth.sign_pythonrsa import PythonRSASigner
 
@@ -362,23 +342,8 @@ class TvRemoteController:
             return [PythonRSASigner(pub, priv)]
         return []
 
-    def _find_ip_in_arp(self) -> str:
-        try:
-            res = self._run(["/usr/sbin/arp", "-an"], timeout=3.0)
-        except Exception:
-            return ""
-        for line in res.stdout.splitlines():
-            m = _ARP_LINE_RE.search(line)
-            if m and normalize_mac(m.group(2)) == self.tv_mac:
-                return m.group(1)
-        return ""
-
     def _discover_tv_ip(self) -> str:
-        # 1. 先尝试通过 arp 精确匹配 MAC（部分 macOS 后台进程 arp 可能返回空）
-        ip = self._find_ip_in_arp()
-        if ip:
-            return ip
-        # 2. 纯 Python 并发探测局域网 5555（ADB）端口，约 0.35s 即可找到电视最新 DHCP IP
+        # 纯 Python 并发探测局域网 5555（ADB）端口，约 0.35s 即可找到电视最新 DHCP IP
         subnet = os.environ.get("TVBOX_REMOTE_SUBNET", "192.168.1").strip().rstrip(".")
 
         def _probe_adb(host_num: int) -> str:
@@ -495,7 +460,6 @@ class TvRemoteController:
             "ip": self._tv_ip,
             "configuredIp": self._configured_ip,
             "idleTimeoutSeconds": int(self._idle_timeout_s),
-            "mac": self.tv_mac,
             "error": self._last_error,
             "apps": [{"id": k, "name": v[1]} for k, v in APP_PACKAGES.items()],
         }
