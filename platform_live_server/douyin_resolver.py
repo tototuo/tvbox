@@ -1,4 +1,4 @@
-﻿"""抖音直播分类、房间和播放地址解析。
+"""抖音直播分类、房间和播放地址解析。
 
 抖音网页接口需要 a_bogus 签名，由同目录的纯 Python 模块 ``douyin_sign`` 计算，
 服务端不依赖 Node.js、Dart 或 QuickJS 运行时。
@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import json
-import random
 import re
 import secrets
 import string

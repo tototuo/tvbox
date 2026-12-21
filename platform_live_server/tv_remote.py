@@ -257,10 +257,8 @@ class TvRemoteController:
 
     def __init__(
         self,
-        adb_bin: str | None = None,
         config_path: Path = DEFAULT_CONFIG_PATH,
     ) -> None:
-        self.adb_bin = adb_bin or shutil.which("adb") or "/opt/homebrew/bin/adb"
         self.config_path = config_path
         self._lock = threading.Lock()
         self._configured_ip: str = self._load_configured_ip()
@@ -271,8 +269,6 @@ class TvRemoteController:
         self._last_check: float = 0.0
         self._idle_timer: threading.Timer | None = None
         self._idle_timeout_s: float = 120.0
-        self._stream_pause = threading.Event()
-        self._last_key_time: float = 0.0
         self._mux_lock = threading.Lock()
         self._scrcpy_mux: _ScrcpyMux | None = None
         self._active_stream_stop: threading.Event | None = None
@@ -429,24 +425,19 @@ class TvRemoteController:
         raise RuntimeError(self._last_error or f"无法连接电视 {ip}")
 
     def _shell(self, command: str) -> str:
-        self._last_key_time = time.monotonic()
-        self._stream_pause.set()
-        try:
-            with self._lock:
-                dev = self._ensure_device(force=False)
-                try:
-                    out = dev.shell(command, timeout_s=5.0)
-                    self._last_check = time.monotonic()
-                    self._schedule_idle_close()
-                    return str(out or "")
-                except Exception:
-                    dev = self._ensure_device(force=True)
-                    out = dev.shell(command, timeout_s=5.0)
-                    self._last_check = time.monotonic()
-                    self._schedule_idle_close()
-                    return str(out or "")
-        finally:
-            self._stream_pause.clear()
+        with self._lock:
+            dev = self._ensure_device(force=False)
+            try:
+                out = dev.shell(command, timeout_s=5.0)
+                self._last_check = time.monotonic()
+                self._schedule_idle_close()
+                return str(out or "")
+            except Exception:
+                dev = self._ensure_device(force=True)
+                out = dev.shell(command, timeout_s=5.0)
+                self._last_check = time.monotonic()
+                self._schedule_idle_close()
+                return str(out or "")
 
     def status(self, force_reconnect: bool = False) -> dict[str, Any]:
         if force_reconnect or self._get_active_mux() is None:
@@ -484,24 +475,23 @@ class TvRemoteController:
         if entry is None:
             raise ValueError(f"不支持的应用：{app_id}")
         package, name = entry
-        mux = self._get_active_mux()
-        runner = mux.run_shell if mux is not None else self._shell
-        try:
+
+        def _launch_with(runner: Any) -> None:
             if app_id == "settings":
                 runner("am start -a android.settings.SETTINGS")
-            else:
-                out = runner(f"monkey -p {package} -c android.intent.category.LEANBACK_LAUNCHER 1")
-                if "No activities found" in out:
-                    runner(f"monkey -p {package} -c android.intent.category.LAUNCHER 1")
-        except Exception:
-            if mux is None:
-                raise
-            if app_id == "settings":
-                self._shell("am start -a android.settings.SETTINGS")
-            else:
-                out = self._shell(f"monkey -p {package} -c android.intent.category.LEANBACK_LAUNCHER 1")
-                if "No activities found" in out:
-                    self._shell(f"monkey -p {package} -c android.intent.category.LAUNCHER 1")
+                return
+            out = runner(f"monkey -p {package} -c android.intent.category.LEANBACK_LAUNCHER 1")
+            if "No activities found" in out:
+                runner(f"monkey -p {package} -c android.intent.category.LAUNCHER 1")
+
+        mux = self._get_active_mux()
+        if mux is not None:
+            try:
+                _launch_with(mux.run_shell)
+                return {"ok": True, "app": app_id, "name": name, "ip": self._tv_ip}
+            except Exception:
+                pass
+        _launch_with(self._shell)
         return {"ok": True, "app": app_id, "name": name, "ip": self._tv_ip}
 
     def send_text(self, text_value: str) -> dict[str, Any]:
@@ -523,30 +513,10 @@ class TvRemoteController:
         self._shell(f"input text {escaped}")
         return {"ok": True, "ip": self._tv_ip}
 
-    def screenshot(self) -> bytes:
-        """抓取电视当前实时画面（PNG），用于手机遥控页可选预览。"""
-        with self._lock:
-            dev = self._ensure_device(force=False)
-            try:
-                raw = dev.shell("screencap -p", decode=False, timeout_s=8.0)
-            except Exception:
-                dev = self._ensure_device(force=True)
-                raw = dev.shell("screencap -p", decode=False, timeout_s=8.0)
-            self._last_check = time.monotonic()
-            self._schedule_idle_close()
-        data = bytes(raw) if isinstance(raw, (bytes, bytearray)) else str(raw).encode("latin1")
-        if data.startswith(b"\x89PNG\r\r\n"):
-            data = data.replace(b"\r\n", b"\n")
-        if not data.startswith(b"\x89PNG"):
-            raise RuntimeError("电视画面抓取失败")
-        return data
-
     def iter_mjpeg_stream(self, stop_event: threading.Event):
         """通过电视端 scrcpy-server (H.264) + Mac mini ffmpeg 实时转纯 JPEG MJPEG 流（约 15fps）。"""
         ffmpeg_bin = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
-        local_jar = Path(__file__).resolve().parent / "scrcpy-server.jar"
-        if not local_jar.is_file():
-            local_jar = Path(__file__).resolve().parent / "bin" / "scrcpy-server-v2.7"
+        local_jar = Path(__file__).resolve().parent / "bin" / "scrcpy-server-v2.7"
 
         def _ensure_scrcpy_jar(dev: Any) -> None:
             check = dev.shell("ls /data/local/tmp/scrcpy-server.jar 2>/dev/null || true", timeout_s=4.0)

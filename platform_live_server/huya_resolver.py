@@ -1,4 +1,4 @@
-﻿"""虎牙直播解析：网页房间信息、anti-code 和 TUP3 CDN token。"""
+"""虎牙直播解析：网页房间信息、anti-code 和 TUP3 CDN token。"""
 
 from __future__ import annotations
 

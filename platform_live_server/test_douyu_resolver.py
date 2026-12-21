@@ -1,4 +1,4 @@
-﻿import unittest
+import unittest
 from unittest.mock import Mock
 
 from douyu_resolver import DouyuResolver, DouyuResolverError, parse_room_id

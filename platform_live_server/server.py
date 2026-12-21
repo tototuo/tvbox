@@ -1,4 +1,4 @@
-﻿"""TVBox 斗鱼平台直播测试服务。
+"""TVBox 斗鱼平台直播测试服务。
 
 服务只解析和短暂缓存播放地址；电视端仍直接请求斗鱼 CDN，不经由本服务转发视频。
 """
@@ -334,12 +334,7 @@ class LiveService:
             ),
             "douyin": DouyinResolver(
                 timeout_seconds=request_timeout_seconds,
-                cookie=(
-                    DOUYIN_COOKIE_PATH.read_text(encoding="utf-8").strip()
-                    if DOUYIN_COOKIE_PATH.is_file()
-                    else ""
-                )
-                or os.environ.get("TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE", ""),
+                cookie=os.environ.get("TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE", ""),
             ),
             "kuaishou": KuaishouResolver(
                 timeout_seconds=request_timeout_seconds,
@@ -355,12 +350,7 @@ class LiveService:
         self.bili_video = BilibiliShortVideo(BILIBILI_COOKIE_PATH, timeout_seconds=request_timeout_seconds)
         self.douyin_video = DouyinShortVideo(
             timeout_seconds=request_timeout_seconds,
-            cookie=(
-                DOUYIN_COOKIE_PATH.read_text(encoding="utf-8").strip()
-                if DOUYIN_COOKIE_PATH.is_file()
-                else ""
-            )
-            or os.environ.get("TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE", ""),
+            cookie=os.environ.get("TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE", ""),
         )
         self.short_video_providers: dict[str, ShortVideoProvider] = {
             "xhs": self.xhs,
@@ -665,18 +655,6 @@ def create_handler(service: LiveService):
                         self._write_json(HTTPStatus.OK, service.tv_remote.send_text(text_val))
                     except (ValueError, RuntimeError) as error:
                         self._write_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(error)})
-                    return
-                if request.path == "/v1/remote/screen":
-                    try:
-                        png_bytes = service.tv_remote.screenshot()
-                        self.send_response(int(HTTPStatus.OK))
-                        self.send_header("Content-Type", "image/png")
-                        self.send_header("Cache-Control", "no-store")
-                        self.send_header("Content-Length", str(len(png_bytes)))
-                        self.end_headers()
-                        self.wfile.write(png_bytes)
-                    except (ValueError, RuntimeError) as error:
-                        self._write_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(error)})
                     return
                 if request.path == "/v1/remote/stream/stop":
                     self._write_json(HTTPStatus.OK, service.tv_remote.stop_stream())

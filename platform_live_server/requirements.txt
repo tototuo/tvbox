@@ -1,1 +1,4 @@
 requests>=2.31,<3
+# 可选依赖：
+# adb-shell>=0.4     # 开启 config.json 中 remote.enabled 时需要（手机遥控器与 scrcpy 实时预览）
+# playwright>=1.48   # 抖音扫码登录时需要（需配合 playwright install chromium）
