@@ -32,12 +32,13 @@ internal class DeviceKuaishouResolver(
     suspend fun getRooms(categoryId: String, page: Int): PlatformLiveRoomsPage = withContext(Dispatchers.IO) {
         val normalizedPage = page.coerceAtLeast(1)
         val cleanCat = categoryId.trim()
-        val api = if (cleanCat.length < 7) {
+        val queryGameId = if (cleanCat == "recommended") "1" else cleanCat
+        val api = if (queryGameId.length < 7) {
             "https://live.kuaishou.com/live_api/gameboard/list"
         } else {
             "https://live.kuaishou.com/live_api/non-gameboard/list"
         }
-        val url = "$api?filterType=0&pageSize=20&gameId=${URLEncoder.encode(cleanCat, "UTF-8")}&page=$normalizedPage"
+        val url = "$api?filterType=0&pageSize=20&gameId=${URLEncoder.encode(queryGameId, "UTF-8")}&page=$normalizedPage"
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", KS_UA)
