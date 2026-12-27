@@ -360,12 +360,7 @@ private fun PlatformLiveRoomCard(
     val displayTitle = liveStatus?.title?.takeIf { it.isNotBlank() } ?: room.title
     val displayCover = liveStatus?.cover?.takeIf { it.isNotBlank() } ?: room.cover
     val displayAnchor = liveStatus?.anchor?.takeIf { it.isNotBlank() } ?: room.anchor
-    val subtitle = listOf(
-        displayAnchor,
-        if (favoritesMode) room.site.uppercase() else formatOnline(room.online),
-    )
-        .filter { it.isNotBlank() }
-        .joinToString(" / ")
+    val metaLine = if (favoritesMode) room.site.uppercase() else formatOnline(room.online)
     val shape = MaterialTheme.shapes.medium
     var focused by remember { mutableStateOf(false) }
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -418,17 +413,28 @@ private fun PlatformLiveRoomCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Box(
-                modifier = Modifier.fillMaxWidth().heightIn(min = if (phone) 34.dp else 50.dp)
-                    .padding(start = if (phone) 5.dp else 12.dp, end = if (phone) 45.dp else 62.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = if (phone) 38.dp else 52.dp)
+                    .padding(start = if (phone) 5.dp else 12.dp, top = 4.dp, end = if (phone) 45.dp else 62.dp, bottom = 6.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Text(
-                    text = subtitle.ifBlank { "正在直播" },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = displayAnchor.ifBlank { "正在直播" },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (metaLine.isNotBlank()) {
+                        Text(
+                            text = metaLine,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
         var starFocused by remember { mutableStateOf(false) }

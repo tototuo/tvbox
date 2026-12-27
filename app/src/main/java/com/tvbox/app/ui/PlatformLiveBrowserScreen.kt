@@ -66,6 +66,7 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
     val cinema = state.appSettings.theme == TvTheme.Cinema
     val favorites = state.platformLiveDestination == PlatformLiveDestination.Favorites
     val favoriteFocus = remember { FocusRequester() }
+    val siteFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     var restoreRoomFocus by remember { mutableStateOf(true) }
     var accountsVisible by remember { mutableStateOf(false) }
     if (accountsVisible && !state.bilibiliLoginDialogVisible && !state.douyinLoginDialogVisible && !state.xhsLoginDialogVisible) {
@@ -150,11 +151,17 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                     else -> return@onKeyEvent false
                 }
                 if (digit == 0) {
-                    if (event.type == KeyEventType.KeyUp) onFavorites()
+                    if (event.type == KeyEventType.KeyUp) {
+                        onFavorites()
+                        runCatching { favoriteFocus.requestFocus() }
+                    }
                     true
                 } else {
                     val target = state.platformLiveSites.getOrNull(digit - 1) ?: return@onKeyEvent false
-                    if (event.type == KeyEventType.KeyUp) onSite(target)
+                    if (event.type == KeyEventType.KeyUp) {
+                        onSite(target)
+                        runCatching { siteFocusRequesters[target.id]?.requestFocus() }
+                    }
                     true
                 }
             },
@@ -162,7 +169,7 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
             val usePlatformRail = cinema && maxWidth >= 620.dp
             Row(Modifier.fillMaxSize()) {
                 if (usePlatformRail) {
-                    PlatformLiveSiteRail(state, favorites, favoriteFocus, onSite, onFavorites)
+                    PlatformLiveSiteRail(state, favorites, favoriteFocus, siteFocusRequesters, onSite, onFavorites)
                     Box(Modifier.fillMaxHeight().width(1.dp).background(TvColors.Border))
                 }
                 PlatformLiveRoomsPanel(
@@ -201,7 +208,7 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                         }
                         Spacer(Modifier.height(10.dp))
                         if (!usePlatformRail && state.platformLiveSites.isNotEmpty()) {
-                            PlatformLiveSiteTabs(state, favorites, onSite)
+                            PlatformLiveSiteTabs(state, favorites, siteFocusRequesters, onSite)
                             Spacer(Modifier.height(12.dp))
                         }
                         PlatformLiveBrowseFilters(state, actions, cinema, favorites, onGroup, onCategory)
@@ -265,6 +272,7 @@ private fun PlatformLiveSiteRail(
     state: TvBoxUiState,
     favorites: Boolean,
     favoriteFocus: FocusRequester,
+    siteFocusRequesters: MutableMap<String, FocusRequester>,
     onSite: (PlatformLiveSite) -> Unit,
     onFavorites: () -> Unit,
 ) {
@@ -274,10 +282,11 @@ private fun PlatformLiveSiteRail(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         itemsIndexed(state.platformLiveSites, key = { _, site -> site.id }) { index, site ->
+            val requester = siteFocusRequesters.getOrPut(site.id) { FocusRequester() }
             PlatformLiveOption(
                 text = site.name,
                 selected = !favorites && site.id == state.platformLiveSelectedSite?.id,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRequester(requester),
                 leading = true,
                 shortcutKey = (index + 1).takeIf { it <= 9 },
                 onClick = { onSite(site) },
@@ -293,7 +302,12 @@ private fun PlatformLiveSiteRail(
 }
 
 @Composable
-private fun PlatformLiveSiteTabs(state: TvBoxUiState, favorites: Boolean, onSite: (PlatformLiveSite) -> Unit) {
+private fun PlatformLiveSiteTabs(
+    state: TvBoxUiState,
+    favorites: Boolean,
+    siteFocusRequesters: MutableMap<String, FocusRequester>,
+    onSite: (PlatformLiveSite) -> Unit,
+) {
     HorizontalDivider(color = TvColors.Border)
     LazyRow(
         modifier = Modifier.fillMaxWidth().background(TvColors.Surface).focusGroup(),
@@ -301,9 +315,11 @@ private fun PlatformLiveSiteTabs(state: TvBoxUiState, favorites: Boolean, onSite
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         itemsIndexed(state.platformLiveSites, key = { _, site -> site.id }) { index, site ->
+            val requester = siteFocusRequesters.getOrPut(site.id) { FocusRequester() }
             PlatformLiveOption(
                 text = site.name,
                 selected = !favorites && site.id == state.platformLiveSelectedSite?.id,
+                modifier = Modifier.focusRequester(requester),
                 platform = true,
                 shortcutKey = (index + 1).takeIf { it <= 9 },
                 onClick = { onSite(site) },
