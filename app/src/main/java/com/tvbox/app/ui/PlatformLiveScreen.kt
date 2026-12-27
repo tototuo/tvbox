@@ -362,10 +362,7 @@ private fun PlatformLiveRoomCard(
     val displayAnchor = liveStatus?.anchor?.takeIf { it.isNotBlank() } ?: room.anchor
     val subtitle = listOf(
         displayAnchor,
-        if (favoritesMode) {
-            val onlineText = if (liveStatus?.live == true && liveStatus.online > 0) " · ${formatOnline(liveStatus.online)}" else ""
-            "${room.site.uppercase()}$onlineText"
-        } else formatOnline(room.online),
+        if (favoritesMode) room.site.uppercase() else formatOnline(room.online),
     )
         .filter { it.isNotBlank() }
         .joinToString(" / ")
@@ -395,8 +392,9 @@ private fun PlatformLiveRoomCard(
                 }
                 if (favoritesMode && liveStatus?.live != null) {
                     val isLive = liveStatus.live == true
+                    val onlineText = if (isLive && liveStatus.online > 0) " · ${formatOnline(liveStatus.online)}" else ""
                     Text(
-                        text = if (isLive) "● LIVE" else "未开播",
+                        text = if (isLive) "● LIVE$onlineText" else "未开播",
                         modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
                             .background(if (isLive) Color(0xCC16A34A) else Color(0xCC374151), RoundedCornerShape(50))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -853,10 +851,16 @@ private fun PlatformLivePlayerBadge(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        val onlineText = formatOnline(room.online)
         Text(
             text = stream?.let {
-                "${it.quality} / ${it.protocol.uppercase()} / ${it.activeCandidate.cdn} ${it.activeCandidateIndex + 1}/${it.candidates.size}"
-            } ?: room.anchor,
+                listOf(
+                    it.quality,
+                    it.protocol.uppercase(),
+                    "${it.activeCandidate.cdn} ${it.activeCandidateIndex + 1}/${it.candidates.size}",
+                    onlineText,
+                ).filter { part -> part.isNotBlank() }.joinToString(" / ")
+            } ?: listOf(room.anchor, onlineText).filter { it.isNotBlank() }.joinToString(" / "),
             color = Color.LightGray,
             style = MaterialTheme.typography.bodySmall,
             maxLines = 1,
