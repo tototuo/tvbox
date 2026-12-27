@@ -882,7 +882,7 @@ class TvBoxViewModel(
         }
     }
 
-    private fun refreshXhsLoginStatus(loadFeedIfLoggedIn: Boolean = false) {
+    fun refreshXhsLoginStatus(loadFeedIfLoggedIn: Boolean = false) {
         val serviceUrl = effectivePlatformLiveServiceUrl
         _state.update { it.copy(xhsLoginError = null) }
         viewModelScope.launch {

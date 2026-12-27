@@ -88,8 +88,7 @@ private const val SHORT_VIDEO_HINT_MS = 4_000L
 @Composable
 fun ShortVideoScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
     BackHandler { actions.goBack() }
-    if (state.xhsLoginDialogVisible) XhsLoginDialog(state, actions)
-    if (state.bilibiliLoginDialogVisible) BilibiliLoginDialog(state, actions)
+    AccountLoginDialogs(state, actions)
     if (!state.shortVideoSourceSelected) {
         ShortVideoSources(state, actions)
         return
@@ -134,8 +133,8 @@ fun ShortVideoScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
 private fun ShortVideoSources(state: TvBoxUiState, actions: TvBoxViewModel) {
     val focus = remember { FocusRequester() }
     var accountsVisible by remember { mutableStateOf(false) }
-    if (accountsVisible && !state.xhsLoginDialogVisible && !state.bilibiliLoginDialogVisible) {
-        ShortVideoAccountsDialog(state, actions, onDismiss = { accountsVisible = false })
+    if (accountsVisible && !state.xhsLoginDialogVisible && !state.bilibiliLoginDialogVisible && !state.douyinLoginDialogVisible) {
+        PlatformLiveAccountsDialog(state, actions, onDismiss = { accountsVisible = false })
     }
     PageSurface { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 28.dp, vertical = 18.dp)) {
@@ -167,76 +166,6 @@ private fun ShortVideoSources(state: TvBoxUiState, actions: TvBoxViewModel) {
         }
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-}
-
-/** 账号管理：每个平台一行，显示登录状态和能执行的操作。 */
-@Composable
-private fun ShortVideoAccountsDialog(state: TvBoxUiState, actions: TvBoxViewModel, onDismiss: () -> Unit) {
-    val login = state.xhsLogin
-    val biliLogin = state.bilibiliLogin
-    val (biliStatus, biliColor) = bilibiliLoginStatusLine(biliLogin, state.bilibiliLoginStatusError)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("账号管理") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.width(620.dp)) {
-                AccountRow(
-                    platform = "哔哩哔哩",
-                    status = biliStatus,
-                    statusColor = biliColor,
-                ) {
-                    if (biliLogin?.loggedIn == true) {
-                        SettingsActionButton(text = "切换账号", onClick = actions::switchBilibiliAccount)
-                        SettingsActionButton(text = "退出登录", onClick = actions::logoutBilibili)
-                    } else {
-                        SettingsActionButton(text = "扫码登录", onClick = actions::openBilibiliLoginDialog)
-                    }
-                }
-                AccountRow(
-                    platform = "小红书",
-                    status = when {
-                        state.xhsLoginError != null -> "无法连接解析服务"
-                        login == null -> "检查中…"
-                        !login.installed -> "服务端未安装 Spider_XHS"
-                        login.loggedIn -> "已登录：${login.name.ifBlank { "小红书账号" }}"
-                        login.expired -> "登录已失效，需要重新扫码"
-                        else -> "未登录"
-                    },
-                    statusColor = if (login?.loggedIn == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                ) {
-                    if (login?.loggedIn == true) {
-                        SettingsActionButton(text = "切换账号", onClick = actions::switchXhsAccount)
-                        SettingsActionButton(text = "退出登录", onClick = actions::logoutXhs)
-                    } else if (login?.installed != false) {
-                        SettingsActionButton(text = "扫码登录", onClick = actions::openXhsLoginDialog)
-                    }
-                }
-                AccountRow(platform = "抖音", status = "未实现", statusColor = MaterialTheme.colorScheme.onSurfaceVariant) {}
-                Text(
-                    "登录信息只保存在解析服务那台电脑上，不在电视里。B站账号与「直播」页共用。",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        },
-        confirmButton = { SettingsActionButton(text = "关闭", onClick = onDismiss) },
-    )
-}
-
-@Composable
-private fun AccountRow(
-    platform: String,
-    status: String,
-    statusColor: Color,
-    actionsContent: @Composable () -> Unit,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(platform, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(status, color = statusColor, style = MaterialTheme.typography.bodyMedium)
-        }
-        actionsContent()
-    }
 }
 
 @Composable
@@ -1239,7 +1168,7 @@ private val SHORT_VIDEO_KEYS = setOf(
 
 /** 小红书扫码登录：二维码由解析服务向小红书申请，登录 Cookie 只保存在服务端。 */
 @Composable
-private fun XhsLoginDialog(state: TvBoxUiState, actions: TvBoxViewModel) {
+internal fun XhsLoginDialog(state: TvBoxUiState, actions: TvBoxViewModel) {
     val login = state.xhsLogin
     val qrUrl = state.xhsLoginQrUrl
     // 切换账号时虽然已登录，也显示二维码
@@ -1264,7 +1193,7 @@ private fun XhsLoginDialog(state: TvBoxUiState, actions: TvBoxViewModel) {
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.width(300.dp)) {
                     if (showAccount) {
-                        Text("已登录：${login?.name?.ifBlank { null } ?: "小红书账号"}", style = MaterialTheme.typography.titleMedium)
+                        Text("已登录：${login.name.ifBlank { "小红书账号" }}", style = MaterialTheme.typography.titleMedium)
                     } else {
                         if (state.xhsLoginSwitching) {
                             Text(

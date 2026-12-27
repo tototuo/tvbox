@@ -62,7 +62,7 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
     val favoriteFocus = remember { FocusRequester() }
     var restoreRoomFocus by remember { mutableStateOf(true) }
     var accountsVisible by remember { mutableStateOf(false) }
-    if (accountsVisible && !state.bilibiliLoginDialogVisible && !state.douyinLoginDialogVisible) {
+    if (accountsVisible && !state.bilibiliLoginDialogVisible && !state.douyinLoginDialogVisible && !state.xhsLoginDialogVisible) {
         PlatformLiveAccountsDialog(state, actions, onDismiss = { accountsVisible = false })
     }
     val favoritesEmpty = favorites && state.platformLiveRooms.isEmpty()
