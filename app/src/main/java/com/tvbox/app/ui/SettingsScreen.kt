@@ -45,7 +45,7 @@ private const val OPEN_SOURCE_PROJECT_URL = "https://github.com/ZxxXinI/tvbox"
 
 private enum class SettingsEditor {
     Device, Theme, Font, Intro, Outro, PlaybackBuffer, Decoder, Statistics, ClearStatistics, Provider, VideoSources,
-    LiveStartLine, LiveServer, MobileVideoApi, MobileAi,
+    LiveServer, MobileVideoApi, MobileAi,
 }
 
 @Composable
@@ -250,17 +250,6 @@ internal fun SettingsScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
                 dismissButton = { SettingsActionButton("取消", backToStatistics) },
             )
         }
-        SettingsEditor.LiveStartLine -> SettingsChoices(
-            "电视直播起始线路",
-            listOf(true, false),
-            settings.liveStartFromRememberedLine,
-            { if (it) "上次的线路" else "线路 1" },
-            dismiss,
-            onSelect = actions::updateLiveStartFromRememberedLine,
-            optionDetail = {
-                if (it) "切到频道时从上次播放成功的线路开始" else "切到频道时总是从线路 1（速度最快的）开始"
-            },
-        )
         SettingsEditor.LiveServer -> {
             val defaultUrl = BuildConfig.PLATFORM_LIVE_SERVICE_URL.trim()
             val initialUrl = settings.platformLiveServiceUrl.trim().ifBlank { defaultUrl }
@@ -436,11 +425,6 @@ internal fun SettingsScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
                     modifier = Modifier.focusRequester(tvSourcesFocus),
                     onClick = actions::openTvSourceManager,
                 )
-                SettingsDivider()
-                SettingsRow(
-                    "电视直播起始线路",
-                    if (settings.liveStartFromRememberedLine) "上次的线路" else "线路 1",
-                ) { editor = SettingsEditor.LiveStartLine }
                 Spacer(Modifier.height(12.dp))
                 SettingsSectionLabel("短视频 / 平台直播")
                 val effectiveServer = settings.platformLiveServiceUrl.trim()

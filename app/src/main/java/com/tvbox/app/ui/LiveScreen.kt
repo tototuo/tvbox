@@ -297,7 +297,6 @@ private fun LivePlayerScreen(
                     if (isCurrent()) {
                         onStable()
                         actions.rememberStableLiveLine(selectionId, index)
-                        actions.rememberLiveLine(currentChannel.lines[index].url)
                     }
                 },
             )

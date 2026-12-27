@@ -51,7 +51,6 @@ import com.tvbox.app.data.SharedDoubanHotCache
 import com.tvbox.app.data.SharedHistoryRepository
 import com.tvbox.app.data.WatchNextHistoryRepository
 import com.tvbox.app.data.SharedPlaybackHealthRepository
-import com.tvbox.app.data.SharedLiveLineMemoryRepository
 import com.tvbox.app.data.SharedPlatformLiveFavoritesRepository
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tvbox.app.ui.TvBoxApp
@@ -551,7 +550,6 @@ private class TvBoxViewModelFactory(
             // 历史同步到 Android TV 主屏「接下来播放」
             historyRepository = WatchNextHistoryRepository(activity.applicationContext, SharedHistoryRepository(activity.applicationContext)),
             platformLiveFavoritesRepository = SharedPlatformLiveFavoritesRepository(activity.applicationContext),
-            liveLineMemoryRepository = SharedLiveLineMemoryRepository(activity.applicationContext),
             localTvFileReader = LocalTvSourceFileReader(activity.applicationContext)::read,
         ) as T
     }

@@ -30,8 +30,6 @@ import com.tvbox.app.data.CustomTvRefresh
 import com.tvbox.app.data.DefaultDoubanHotRepository
 import com.tvbox.app.data.DoubanHotRepository
 import com.tvbox.app.data.HistoryRepository
-import com.tvbox.app.data.InMemoryLiveLineMemoryRepository
-import com.tvbox.app.data.LiveLineMemoryRepository
 import com.tvbox.app.data.LiveLinePreferences
 import com.tvbox.app.data.LiveRepository
 import com.tvbox.app.data.LOCAL_TV_SOURCE_PATH_HINT
@@ -86,9 +84,6 @@ import com.tvbox.app.domain.observe
 import com.tvbox.app.domain.LiveChannel
 import com.tvbox.app.domain.LiveChannelCatalog
 import com.tvbox.app.domain.parseAiQuickPrompts
-import com.tvbox.app.domain.lineMemoryKey
-import com.tvbox.app.domain.nextLiveLineAfterFailure
-import com.tvbox.app.domain.preferredLiveLineIndex
 import com.tvbox.app.domain.Movie
 import com.tvbox.app.domain.PagedMovies
 import com.tvbox.app.domain.PlaybackAgent
@@ -403,7 +398,6 @@ class TvBoxViewModel(
     private val playbackHealthRepository: PlaybackHealthRepository = DefaultPlaybackHealthRepositoryPlaceholder(),
     private val historyRepository: HistoryRepository,
     private val platformLiveFavoritesRepository: PlatformLiveFavoritesRepository,
-    private val liveLineMemoryRepository: LiveLineMemoryRepository = InMemoryLiveLineMemoryRepository(),
     private val defaultAiApiKey: String = BuildConfig.AI_API_KEY,
     private val platformLiveServiceUrl: String = BuildConfig.PLATFORM_LIVE_SERVICE_URL,
     private val localTvFileReader: suspend (String) -> Pair<String, List<LiveChannel>> = {
@@ -1857,12 +1851,6 @@ class TvBoxViewModel(
         _state.update { it.copy(appSettings = settings) }
     }
 
-    fun updateLiveStartFromRememberedLine(enabled: Boolean) {
-        val settings = _state.value.appSettings.copy(liveStartFromRememberedLine = enabled)
-        saveSettings(settings)
-        _state.update { it.copy(appSettings = settings) }
-    }
-
     fun updatePlaybackAgentAutoSwitch(enabled: Boolean) {
         val settings = _state.value.appSettings.copy(playbackAgentAutoSwitchEnabled = enabled)
         saveSettings(settings)
@@ -3028,14 +3016,6 @@ class TvBoxViewModel(
         }
     }
 
-    /** 某条线路已经稳定播放：记下来，下次打开这个频道直接从它开始。 */
-    fun rememberLiveLine(lineUrl: String) {
-        val state = _state.value
-        val channel = state.liveChannels.getOrNull(state.liveChannelIndex) ?: return
-        if (channel.lines.none { it.url == lineUrl }) return
-        liveLineMemoryRepository.rememberLineUrl(channel.lineMemoryKey(), lineUrl)
-    }
-
     fun updateDeviceMode(mode: DeviceMode) {
         if (_state.value.appSettings.deviceMode == mode) return
         val settings = _state.value.appSettings.copy(deviceMode = mode)
@@ -3210,23 +3190,14 @@ class TvBoxViewModel(
         }
     }
 
-    private fun TvBoxUiState.selectLiveChannel(sourceId: String?, channels: List<LiveChannel>, index: Int): TvBoxUiState {
-        val channel = channels[index]
-        val lineIndex = if (!appSettings.liveStartFromRememberedLine) {
-            0
-        } else {
-            liveLinePreferences.preferredIndex(sourceId, channel)
-                ?: liveLineMemoryRepository.rememberedLineUrl(channel.lineMemoryKey())?.let { preferredLiveLineIndex(channel, it) }
-                ?: 0
-        }
-        return copy(
+    private fun TvBoxUiState.selectLiveChannel(sourceId: String?, channels: List<LiveChannel>, index: Int): TvBoxUiState =
+        copy(
             liveSourceId = sourceId,
             liveChannelIndex = index,
             livePlaybackOverride = null,
-            liveLineIndex = lineIndex,
+            liveLineIndex = liveLinePreferences.preferredIndex(sourceId, channels[index]) ?: 0,
             liveSelectionId = liveSelectionId + 1,
         )
-    }
     fun playNextLiveLine(): Boolean {
         val state = _state.value
         val lines = state.livePlayingChannel?.lines.orEmpty()
@@ -4346,14 +4317,7 @@ class TvBoxViewModel(
         val previousLine = previousChannel?.lines?.getOrNull(liveLineIndex)?.requestKey
         val previousLineIndex = channels.getOrNull(match)?.lines
             ?.indexOfFirst { it.requestKey == previousLine }?.takeIf { it >= 0 }
-        val remembered = if (!appSettings.liveStartFromRememberedLine) {
-            0
-        } else {
-            channels.getOrNull(index)?.let { ch ->
-                liveLinePreferences.preferredIndex(sourceId, ch)
-                    ?: liveLineMemoryRepository.rememberedLineUrl(ch.lineMemoryKey())?.let { preferredLiveLineIndex(ch, it) }
-            }
-        }
+        val remembered = channels.getOrNull(index)?.let { liveLinePreferences.preferredIndex(sourceId, it) }
         return copy(
             liveCatalog = catalog,
             liveSourceId = sourceId,

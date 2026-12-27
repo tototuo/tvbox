@@ -57,7 +57,6 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             aiQuickPrompts = readAiQuickPrompts(),
             checkUpdatesOnStartup = prefs.getBoolean(KEY_CHECK_UPDATES_ON_STARTUP, true),
             playbackAgentAutoSwitchEnabled = prefs.getBoolean(KEY_PLAYBACK_AGENT_AUTO_SWITCH, true),
-            liveStartFromRememberedLine = prefs.getBoolean(KEY_LIVE_START_FROM_REMEMBERED_LINE, true),
             platformLiveDanmakuEnabled = prefs.getBoolean(KEY_PLATFORM_LIVE_DANMAKU_ENABLED, true),
             danmakuFontSizeSp = prefs.getInt(KEY_DANMAKU_FONT_SIZE_SP, 21).coerceIn(14, 40),
             danmakuAlphaPercent = prefs.getInt(KEY_DANMAKU_ALPHA_PERCENT, 100).coerceIn(20, 100),
@@ -108,7 +107,6 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             .remove(KEY_AI_API_KEY)
             .putBoolean(KEY_CHECK_UPDATES_ON_STARTUP, settings.checkUpdatesOnStartup)
             .putBoolean(KEY_PLAYBACK_AGENT_AUTO_SWITCH, settings.playbackAgentAutoSwitchEnabled)
-            .putBoolean(KEY_LIVE_START_FROM_REMEMBERED_LINE, settings.liveStartFromRememberedLine)
             .putBoolean(KEY_PLATFORM_LIVE_DANMAKU_ENABLED, settings.platformLiveDanmakuEnabled)
             .putInt(KEY_DANMAKU_FONT_SIZE_SP, settings.danmakuFontSizeSp)
             .putInt(KEY_DANMAKU_ALPHA_PERCENT, settings.danmakuAlphaPercent)
@@ -174,7 +172,6 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
         const val KEY_CUSTOM_AI_CONFIG = "custom_ai_config"
         const val KEY_CHECK_UPDATES_ON_STARTUP = "check_updates_on_startup"
         const val KEY_PLAYBACK_AGENT_AUTO_SWITCH = "playback_agent_auto_switch"
-        const val KEY_LIVE_START_FROM_REMEMBERED_LINE = "live_start_from_remembered_line"
         const val KEY_PLATFORM_LIVE_DANMAKU_ENABLED = "platform_live_danmaku_enabled"
         const val KEY_DANMAKU_FONT_SIZE_SP = "danmaku_font_size_sp"
         const val KEY_DANMAKU_ALPHA_PERCENT = "danmaku_alpha_percent"
