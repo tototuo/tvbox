@@ -63,6 +63,7 @@ internal class ForkPlatformLiveRepository(
     private val deviceDelegate: PlatformLiveRepository = DefaultPlatformLiveRepository(),
     private val bilibiliSession: DeviceBilibiliSession = DeviceBilibiliSession(),
     private val douyuResolver: DeviceDouyuResolver? = null,
+    private val huyaResolver: DeviceHuyaResolver = DeviceHuyaResolver(),
     private val serviceUrlProvider: () -> String = { "" },
 ) : PlatformLiveRepository {
     private val client = OkHttpClient.Builder()
@@ -143,9 +144,15 @@ internal class ForkPlatformLiveRepository(
         if (site == "bilibili") {
             return@withContext bilibiliSession.resolveRoom(room)
         }
-        if (site == "douyu" && douyuResolver != null) {
+        if (site == "huya") {
+            val resolved = runCatching { huyaResolver.resolve(room) }
+            if (resolved.isSuccess) return@withContext resolved.getOrThrow()
+            if (resolved.exceptionOrNull()?.message?.contains("未开播") == true) throw resolved.exceptionOrNull()!!
+            if (serviceUrlProvider().isBlank()) return@withContext deviceDelegate.resolve(room, forceRefresh)
+        } else if (site == "douyu" && douyuResolver != null) {
             val resolved = runCatching { douyuResolver.resolve(room) }
             if (resolved.isSuccess) return@withContext resolved.getOrThrow()
+            if (resolved.exceptionOrNull()?.message?.contains("未开播") == true) throw resolved.exceptionOrNull()!!
             // 端侧 WebView 不可用等异常时，如果配了服务端则自动兜底
             if (serviceUrlProvider().isBlank()) throw resolved.exceptionOrNull()!!
         } else if (isDeviceSite(site)) {

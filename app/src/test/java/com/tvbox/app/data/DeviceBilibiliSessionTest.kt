@@ -57,6 +57,21 @@ class DeviceBilibiliSessionTest {
     }
 
     @Test
+    fun buildHuyaMpAntiCodeSignsWsSecretAndRequiredParams() {
+        val fm = java.util.Base64.getEncoder().encodeToString("DWq8BcJ3h6DJt6TY_\$0_\$1_\$2_\$3".toByteArray())
+        val signed = buildHuyaMpAntiCode(
+            streamName = "123456-stream",
+            antiCode = "fm=$fm&ctype=tars_mp&fs=bgct&t=102",
+            uid = 998877L,
+            nowMs = 1_700_000_000_000L,
+        )
+        assertTrue(signed.contains("wsSecret="))
+        assertTrue(signed.contains("ctype=tars_mp"))
+        assertTrue(signed.contains("u=998877"))
+        assertTrue(signed.contains("codec=264"))
+    }
+
+    @Test
     fun hybridRepositoryReturnsFourDeviceSitesEvenWithoutServiceUrl() = runBlocking {
         val repo = ForkPlatformLiveRepository()
         val sites = repo.getSites()
