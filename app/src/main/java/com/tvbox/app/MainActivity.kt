@@ -44,6 +44,10 @@ import com.tvbox.app.data.DefaultDoubanHotRepository
 import com.tvbox.app.data.DefaultMovieRepository
 import com.tvbox.app.data.homePageCache
 import com.tvbox.app.data.DefaultPlatformLiveRepository
+import com.tvbox.app.data.DeviceBilibiliSession
+import com.tvbox.app.data.DevicePlatformLiveResolver
+import com.tvbox.app.data.PublicRoomPlayer
+import com.tvbox.app.data.SharedBilibiliCookieStore
 import com.tvbox.app.data.DefaultLiveRepository
 import com.tvbox.app.data.createTvSubscriptionCache
 import com.tvbox.app.data.SharedAppSettingsRepository
@@ -536,10 +540,16 @@ private class TvBoxViewModelFactory(
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        val appContext = activity.applicationContext
+        val bilibiliSession = DeviceBilibiliSession(SharedBilibiliCookieStore(appContext))
         return TvBoxViewModel(
-            repository = DefaultMovieRepository(homePageCache = homePageCache(activity.applicationContext)),
+            repository = DefaultMovieRepository(homePageCache = homePageCache(appContext)),
             doubanHotRepository = DefaultDoubanHotRepository(
-                cache = SharedDoubanHotCache(activity.applicationContext),
+                cache = SharedDoubanHotCache(appContext),
+            ),
+            platformLiveRepository = DefaultPlatformLiveRepository(
+                bilibiliSession = bilibiliSession,
+                deviceResolver = DevicePlatformLiveResolver(publicPlayer = PublicRoomPlayer(appContext)::lookup),
             ),
             appUpdateRepository = DefaultAppUpdateRepository(activity.applicationContext),
             videoSourceCatalogRepository = videoSourceCatalogRepository(activity.applicationContext),

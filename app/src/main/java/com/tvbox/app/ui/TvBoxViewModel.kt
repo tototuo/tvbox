@@ -834,11 +834,7 @@ class TvBoxViewModel(
                 platformLiveStream = null,
             )
         }
-        if (effectivePlatformLiveServiceUrl.isBlank()) {
-            _state.update {
-                it.copy(platformLiveError = "解析服务未配置，请在「设置 → 短视频 / 平台直播」填写服务器地址")
-            }
-        } else if (_state.value.platformLiveSites.isEmpty()) {
+        if (_state.value.platformLiveSites.isEmpty()) {
             loadPlatformLiveSites()
         } else {
             returnToPlatformLiveBrowse()
@@ -3250,7 +3246,7 @@ class TvBoxViewModel(
                 platformLiveRoomQuery = "",
                 platformLiveRoomPage = 1,
                 platformLiveRoomPageCount = 1,
-                platformLiveLoading = effectivePlatformLiveServiceUrl.isNotBlank(),
+                platformLiveLoading = true,
                 platformLiveLoadingMore = false,
                 platformLiveLoadMoreFailed = false,
                 platformLiveError = null,
@@ -3263,7 +3259,6 @@ class TvBoxViewModel(
 
     fun refreshBilibiliLoginStatus() {
         val serviceUrl = effectivePlatformLiveServiceUrl
-        if (serviceUrl.isBlank()) return
         _state.update { it.copy(bilibiliLogin = null, bilibiliLoginStatusError = null) }
         viewModelScope.launch {
             runCatching { platformLiveRepository.bilibiliLoginStatus(serviceUrl) }
@@ -3499,7 +3494,7 @@ class TvBoxViewModel(
     private fun refreshPlatformLiveFavoriteStatuses() {
         val serviceUrl = effectivePlatformLiveServiceUrl
         val favorites = _state.value.platformLiveFavorites
-        if (serviceUrl.isBlank() || favorites.isEmpty()) return
+        if (favorites.isEmpty()) return
         platformLiveJob?.cancel()
         platformLiveJob = viewModelScope.launch {
             val statuses = runCatching { platformLiveRepository.getRoomStatuses(serviceUrl, favorites) }
@@ -3604,7 +3599,7 @@ class TvBoxViewModel(
                 platformLiveRoomIndex = 0,
                 platformLiveRoomPage = 1,
                 platformLiveRoomPageCount = 1,
-                platformLiveLoading = effectivePlatformLiveServiceUrl.isNotBlank(),
+                platformLiveLoading = true,
                 platformLiveLoadingMore = false,
                 platformLiveError = null,
                 platformLiveLoadMoreFailed = false,
@@ -4362,16 +4357,6 @@ class TvBoxViewModel(
 
     private fun loadPlatformLiveSites() {
         val serviceUrl = effectivePlatformLiveServiceUrl
-        if (serviceUrl.isBlank()) {
-            _state.update {
-                it.copy(
-                    screen = TvScreen.PlatformLive,
-                    platformLiveLoading = false,
-                    platformLiveError = "解析服务未配置，请在「设置 → 短视频 / 平台直播」填写服务器地址",
-                )
-            }
-            return
-        }
         platformLiveJob?.cancel()
         platformLiveResolveJob?.cancel()
         platformLiveJob = viewModelScope.launch {
@@ -4435,7 +4420,6 @@ class TvBoxViewModel(
 
     private fun loadPlatformLiveCategories(site: PlatformLiveSite) {
         val serviceUrl = effectivePlatformLiveServiceUrl
-        if (serviceUrl.isBlank()) return
         platformLiveJob?.cancel()
         platformLiveJob = viewModelScope.launch {
             _state.update {

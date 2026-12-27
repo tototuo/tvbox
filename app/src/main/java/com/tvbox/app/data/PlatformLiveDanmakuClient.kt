@@ -40,7 +40,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 @Serializable
-private data class DanmakuBootstrapDto(
+internal data class DanmakuBootstrapDto(
     val site: String = "",
     val roomId: String = "",
     val uid: Long = 0L,
@@ -55,14 +55,15 @@ private data class SseDanmakuDto(
     val text: String = "",
 )
 
-/** 统一平台弹幕入口：斗鱼/B站/虎牙由电视直连平台 WSS，小红书经由本地解析服务 SSE 桥接。 */
+/** 统一平台弹幕入口：斗鱼/B站/虎牙完全由电视端侧直连（免依赖解析服务），小红书经由本地解析服务 SSE 桥接。 */
 class DefaultLiveDanmakuClient(
     private val serviceUrl: String = BuildConfig.PLATFORM_LIVE_SERVICE_URL,
+    private val bilibiliSession: DeviceBilibiliSession = DeviceBilibiliSession(),
 ) : LiveDanmakuClient {
     private val clients: List<LiveDanmakuClient> = listOf(
         DouyuDanmakuClient(),
-        BilibiliDanmakuClient(serviceUrl),
-        HuyaDanmakuClient(serviceUrl),
+        BilibiliDanmakuClient(bilibiliSession),
+        HuyaDanmakuClient(),
         SseBridgeDanmakuClient(serviceUrl, supportedSites = setOf("xhs")),
     )
 
@@ -102,9 +103,9 @@ private suspend fun fetchDanmakuBootstrap(
     }.getOrNull()
 }
 
-/** B站弹幕客户端：从解析服务获取 WBI 签名后的 token/host_list，再由电视直连 WSS。 */
+/** B站弹幕客户端：端侧通过 DeviceBilibiliSession 做 WBI 签名拿 token/host_list，再直连 WSS。 */
 class BilibiliDanmakuClient(
-    private val serviceUrl: String = BuildConfig.PLATFORM_LIVE_SERVICE_URL,
+    private val bilibiliSession: DeviceBilibiliSession = DeviceBilibiliSession(),
     private val client: OkHttpClient = defaultDanmakuWsHttpClient(),
 ) : LiveDanmakuClient {
     private val nextId = AtomicLong(1L)
@@ -113,11 +114,11 @@ class BilibiliDanmakuClient(
 
     override fun observeRoom(site: String, roomId: String): Flow<LiveDanmakuMessage> {
         val cleanRoomId = roomId.trim()
-        if (!supports(site) || cleanRoomId.isEmpty() || serviceUrl.isBlank()) return emptyFlow()
+        if (!supports(site) || cleanRoomId.isEmpty()) return emptyFlow()
         return channelFlow {
             var attempt = 0
             while (currentCoroutineContext().isActive) {
-                val info = fetchDanmakuBootstrap(client, serviceUrl, "bilibili", cleanRoomId)
+                val info = bilibiliSession.danmakuInfo(cleanRoomId)
                 val realRoomId = info?.roomId?.toLongOrNull() ?: cleanRoomId.toLongOrNull()
                 val urls = info?.urls.orEmpty().ifEmpty { listOf("wss://broadcastlv.chat.bilibili.com:443/sub") }
                 if (info == null || realRoomId == null || realRoomId <= 0L) {
@@ -188,9 +189,8 @@ class BilibiliDanmakuClient(
     }
 }
 
-/** 虎牙弹幕客户端：从解析服务获取主播 lUid，再由电视直连 wss://cdnws.api.huya.com/ 接收 Tars 弹幕。 */
+/** 虎牙弹幕客户端：端侧直连虎牙 mp 接口获取主播 lUid，再直连 wss://cdnws.api.huya.com/ 接收 Tars 弹幕。 */
 class HuyaDanmakuClient(
-    private val serviceUrl: String = BuildConfig.PLATFORM_LIVE_SERVICE_URL,
     private val client: OkHttpClient = defaultDanmakuWsHttpClient(),
 ) : LiveDanmakuClient {
     private val nextId = AtomicLong(1L)
@@ -199,13 +199,13 @@ class HuyaDanmakuClient(
 
     override fun observeRoom(site: String, roomId: String): Flow<LiveDanmakuMessage> {
         val cleanRoomId = roomId.trim()
-        if (!supports(site) || cleanRoomId.isEmpty() || serviceUrl.isBlank()) return emptyFlow()
+        if (!supports(site) || cleanRoomId.isEmpty()) return emptyFlow()
         return channelFlow {
             var cachedUid = 0L
             var attempt = 0
             while (currentCoroutineContext().isActive) {
                 if (cachedUid <= 0L) {
-                    cachedUid = fetchDanmakuBootstrap(client, serviceUrl, "huya", cleanRoomId)?.uid ?: 0L
+                    cachedUid = fetchHuyaDanmakuUid(cleanRoomId)
                 }
                 if (cachedUid <= 0L) {
                     attempt++

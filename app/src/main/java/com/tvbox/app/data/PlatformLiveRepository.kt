@@ -8,6 +8,9 @@ import com.tvbox.app.domain.PlatformLiveSite
 import com.tvbox.app.domain.PlatformLiveStreamCandidate
 import com.tvbox.app.domain.ResolvedPlatformLiveStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -103,17 +106,27 @@ data class PlatformLiveCategoryTree(
     val categories: List<PlatformLiveCategory>,
 )
 
-class DefaultPlatformLiveRepository : PlatformLiveRepository {
+class DefaultPlatformLiveRepository internal constructor(
+    private val bilibiliSession: DeviceBilibiliSession = DeviceBilibiliSession(),
+    private val deviceDirectory: DevicePlatformLiveDirectory = DevicePlatformLiveDirectory(),
+    private val deviceResolver: DevicePlatformLiveResolver = DevicePlatformLiveResolver(),
+    private val useDeviceSites: Boolean = true,
+) : PlatformLiveRepository {
+    constructor() : this(bilibiliSession = DeviceBilibiliSession())
     private val client = OkHttpClient.Builder()
         .preferIpv4()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
+    private val extrasClient = defaultDeviceExtrasHttpClient()
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
         explicitNulls = false
     }
+
+    private fun isDeviceSite(site: String): Boolean =
+        useDeviceSites && site.trim().lowercase() in DEVICE_MIGRATED_LIVE_SITES
 
     override suspend fun getChannels(serviceUrl: String): List<PlatformLiveChannel> = withContext(Dispatchers.IO) {
         val body = get(serviceUrl, "v1/live/catalog")
@@ -126,16 +139,33 @@ class DefaultPlatformLiveRepository : PlatformLiveRepository {
     }
 
     override suspend fun getSites(serviceUrl: String): List<PlatformLiveSite> = withContext(Dispatchers.IO) {
-        val body = get(serviceUrl, "v1/live/sites")
-        val response = runCatching { json.decodeFromString<PlatformLiveSitesResponse>(body) }
-            .getOrElse { throw IOException("平台直播平台列表格式错误", it) }
-        response.sites.mapNotNull { it.toDomainOrNull() }
+        if (!useDeviceSites) {
+            val body = get(serviceUrl, "v1/live/sites")
+            val response = runCatching { json.decodeFromString<PlatformLiveSitesResponse>(body) }
+                .getOrElse { throw IOException("平台直播平台列表格式错误", it) }
+            return@withContext response.sites.mapNotNull { it.toDomainOrNull() }
+        }
+        val serverExtras = if (serviceUrl.isNotBlank()) {
+            runCatching {
+                val body = get(serviceUrl, "v1/live/sites")
+                json.decodeFromString<PlatformLiveSitesResponse>(body)
+                    .sites
+                    .mapNotNull { it.toDomainOrNull() }
+                    .filterNot { it.id in DEVICE_MIGRATED_LIVE_SITES }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        (deviceMigratedLiveSiteList + serverExtras).distinctBy { it.id }
     }
 
     override suspend fun getCategoryTree(
         serviceUrl: String,
         site: String,
     ): PlatformLiveCategoryTree = withContext(Dispatchers.IO) {
+        if (isDeviceSite(site)) {
+            return@withContext deviceDirectory.categories(site.trim().lowercase())
+        }
         val body = get(serviceUrl, "v1/live/categories?site=${site.urlEncode()}")
         val response = runCatching { json.decodeFromString<PlatformLiveCategoriesResponse>(body) }
             .getOrElse { throw IOException("平台直播分类列表格式错误", it) }
@@ -166,6 +196,9 @@ class DefaultPlatformLiveRepository : PlatformLiveRepository {
         categoryId: String,
         page: Int,
     ): PlatformLiveRoomsPage = withContext(Dispatchers.IO) {
+        if (isDeviceSite(site)) {
+            return@withContext deviceDirectory.rooms(site.trim().lowercase(), categoryId, page.coerceAtLeast(1))
+        }
         val body = get(
             serviceUrl,
             "v1/live/rooms?site=${site.urlEncode()}&categoryId=${categoryId.urlEncode()}&page=${page.coerceAtLeast(1)}",
@@ -184,6 +217,14 @@ class DefaultPlatformLiveRepository : PlatformLiveRepository {
         room: PlatformLiveRoom,
         forceRefresh: Boolean,
     ): ResolvedPlatformLiveStream = withContext(Dispatchers.IO) {
+        if (isDeviceSite(room.site)) {
+            val normalizedSite = room.site.trim().lowercase()
+            if (normalizedSite == "bilibili") {
+                return@withContext bilibiliSession.resolveRoom(room)
+            }
+            val resolved = deviceResolver.resolve(room)
+            return@withContext resolved.copy(candidates = deprioritizePcdnCandidates(resolved.candidates))
+        }
         val body = get(
             serviceUrl = serviceUrl,
             path = "v1/live/resolve?site=${room.site.urlEncode()}&roomId=${room.roomId.urlEncode()}&refresh=${if (forceRefresh) 1 else 0}",
@@ -221,22 +262,28 @@ class DefaultPlatformLiveRepository : PlatformLiveRepository {
         )
     }
 
-    override suspend fun bilibiliLoginStatus(serviceUrl: String): BilibiliLoginStatus = withContext(Dispatchers.IO) {
-        json.decodeFromString<BilibiliLoginStatus>(get(serviceUrl, "v1/bilibili/login/status"))
-    }
+    override suspend fun bilibiliLoginStatus(serviceUrl: String): BilibiliLoginStatus =
+        if (useDeviceSites) bilibiliSession.loginStatus()
+        else withContext(Dispatchers.IO) {
+            json.decodeFromString<BilibiliLoginStatus>(get(serviceUrl, "v1/bilibili/login/status"))
+        }
 
-    override suspend fun bilibiliLoginQrcode(serviceUrl: String): BilibiliLoginQrcode = withContext(Dispatchers.IO) {
-        json.decodeFromString<BilibiliLoginQrcode>(get(serviceUrl, "v1/bilibili/login/qrcode"))
-    }
+    override suspend fun bilibiliLoginQrcode(serviceUrl: String): BilibiliLoginQrcode =
+        if (useDeviceSites) bilibiliSession.generateQrcode()
+        else withContext(Dispatchers.IO) {
+            json.decodeFromString<BilibiliLoginQrcode>(get(serviceUrl, "v1/bilibili/login/qrcode"))
+        }
 
     override suspend fun bilibiliLoginPoll(serviceUrl: String, qrcodeKey: String): BilibiliLoginPoll =
-        withContext(Dispatchers.IO) {
+        if (useDeviceSites) bilibiliSession.pollQrcode(qrcodeKey)
+        else withContext(Dispatchers.IO) {
             val key = java.net.URLEncoder.encode(qrcodeKey, "UTF-8")
             json.decodeFromString<BilibiliLoginPoll>(get(serviceUrl, "v1/bilibili/login/poll?key=$key"))
         }
 
     override suspend fun bilibiliLogout(serviceUrl: String) {
-        withContext(Dispatchers.IO) { get(serviceUrl, "v1/bilibili/login/logout") }
+        if (useDeviceSites) bilibiliSession.logout()
+        else withContext(Dispatchers.IO) { get(serviceUrl, "v1/bilibili/login/logout") }
     }
 
     override suspend fun douyinLoginStatus(serviceUrl: String): DouyinLoginStatus =
@@ -264,10 +311,31 @@ class DefaultPlatformLiveRepository : PlatformLiveRepository {
         rooms: List<PlatformLiveRoom>,
     ): Map<String, PlatformLiveRoomStatus> = withContext(Dispatchers.IO) {
         if (rooms.isEmpty()) return@withContext emptyMap()
-        val itemsParam = rooms.joinToString(",") { "${it.site}:${it.roomId}" }
-        val body = get(serviceUrl, "v1/live/rooms/status?items=${itemsParam.urlEncode()}")
-        runCatching { json.decodeFromString<PlatformLiveRoomStatusesResponse>(body).statuses }
-            .getOrDefault(emptyMap())
+        val (deviceRooms, serverRooms) = rooms.partition { isDeviceSite(it.site) }
+        coroutineScope {
+            val deviceDeferred = deviceRooms.map { room ->
+                async {
+                    room.id to runCatching {
+                        fetchDeviceRoomStatus(room, bilibiliSession, extrasClient)
+                    }.getOrDefault(PlatformLiveRoomStatus(live = null))
+                }
+            }
+            val serverDeferred = async {
+                if (serverRooms.isEmpty() || serviceUrl.isBlank()) {
+                    emptyMap()
+                } else {
+                    runCatching {
+                        val itemsParam = serverRooms.joinToString(",") { "${it.site}:${it.roomId}" }
+                        val body = get(serviceUrl, "v1/live/rooms/status?items=${itemsParam.urlEncode()}")
+                        json.decodeFromString<PlatformLiveRoomStatusesResponse>(body).statuses
+                    }.getOrDefault(emptyMap())
+                }
+            }
+            val result = linkedMapOf<String, PlatformLiveRoomStatus>()
+            deviceDeferred.awaitAll().forEach { (id, status) -> result[id] = status }
+            result.putAll(serverDeferred.await())
+            result
+        }
     }
 
     private fun get(serviceUrl: String, path: String): String {

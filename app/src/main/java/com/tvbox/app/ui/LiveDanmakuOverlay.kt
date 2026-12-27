@@ -33,11 +33,14 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tvbox.app.data.DefaultLiveDanmakuClient
+import com.tvbox.app.data.DeviceBilibiliSession
+import com.tvbox.app.data.SharedBilibiliCookieStore
 import com.tvbox.app.domain.AppSettings
 import com.tvbox.app.domain.LiveDanmakuClient
 import com.tvbox.app.domain.LiveDanmakuMessage
@@ -69,10 +72,17 @@ internal fun LiveDanmakuOverlay(
     alphaPercent: Int = 100,
     areaPercent: Int = 50,
     serviceUrl: String = com.tvbox.app.BuildConfig.PLATFORM_LIVE_SERVICE_URL,
-    client: LiveDanmakuClient = remember(serviceUrl) { DefaultLiveDanmakuClient(serviceUrl = serviceUrl) },
+    client: LiveDanmakuClient? = null,
 ) {
-    if (!enabled || !client.supports(site) || roomId.isBlank()) return
-    val flow = remember(site, roomId, client) { client.observeRoom(site, roomId) }
+    val context = LocalContext.current
+    val activeClient = client ?: remember(serviceUrl, context) {
+        DefaultLiveDanmakuClient(
+            serviceUrl = serviceUrl,
+            bilibiliSession = DeviceBilibiliSession(SharedBilibiliCookieStore(context.applicationContext)),
+        )
+    }
+    if (!enabled || !activeClient.supports(site) || roomId.isBlank()) return
+    val flow = remember(site, roomId, activeClient) { activeClient.observeRoom(site, roomId) }
     DanmakuFlowOverlay(
         messages = flow,
         key = site to roomId,

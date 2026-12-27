@@ -7,7 +7,7 @@ import com.tvbox.app.domain.ResolvedPlatformLiveStream
 
 internal class FixturePlatformLiveRepository(
     private val fixedServiceUrl: String,
-    private val delegate: DefaultPlatformLiveRepository = DefaultPlatformLiveRepository(),
+    private val delegate: DefaultPlatformLiveRepository = DefaultPlatformLiveRepository(useDeviceSites = false),
 ) : PlatformLiveRepository by delegate {
     override suspend fun getSites(serviceUrl: String): List<PlatformLiveSite> =
         delegate.getSites(fixedServiceUrl)
