@@ -1,12 +1,10 @@
 ﻿package com.tvbox.app.ui.components
 
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.KeyEventType
-import android.view.KeyEvent as AndroidKeyEvent
 import android.net.Uri
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,14 +24,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,10 +45,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -64,6 +74,11 @@ import com.tvbox.app.domain.DoubanHotItem
 import com.tvbox.app.domain.Movie
 import com.tvbox.app.domain.WatchHistoryItem
 import com.tvbox.app.ui.TvScreen
+import com.tvbox.app.ui.SettingsActionButton
+import com.tvbox.app.ui.SearchToolbarGlyph
+import com.tvbox.app.ui.SearchToolbarIcon
+import com.tvbox.app.ui.requestPlayerControlFocus
+import com.tvbox.app.ui.searchMode
 import com.tvbox.app.ui.theme.LocalTvLayout
 import com.tvbox.app.ui.theme.TvColors
 import com.tvbox.app.ui.theme.TvDimens
@@ -76,7 +91,6 @@ fun AppHeader(
     subtitle: String,
     onHistory: () -> Unit,
     onSearch: () -> Unit,
-    onAiRecommend: () -> Unit = {},
     onLive: () -> Unit = {},
     onPlatformLive: () -> Unit = {},
     onShortVideo: () -> Unit = {},
@@ -122,7 +136,6 @@ fun AppHeader(
             if (showShortcutActions) {
                 HeaderActionButton(text = "历史", onClick = onHistory, legacyStyle = true, shortcutKey = 1, modifier = firstActionModifier)
                 HeaderActionButton(text = "搜索", onClick = onSearch, legacyStyle = true, shortcutKey = 2)
-                HeaderActionButton(text = "推荐", onClick = onAiRecommend, legacyStyle = true, shortcutKey = 3)
                 HeaderActionButton(text = "电视", onClick = onLive, legacyStyle = true, shortcutKey = 4)
                 HeaderActionButton(text = "直播", onClick = onPlatformLive, legacyStyle = true, shortcutKey = 5)
                 HeaderActionButton(text = "短视频", onClick = onShortVideo, legacyStyle = true, shortcutKey = 6)
@@ -139,7 +152,7 @@ fun AppHeader(
 fun AppNavigationRail(
     screen: TvScreen,
     onHome: () -> Unit,
-    onAiRecommend: () -> Unit,
+    onSearch: () -> Unit,
     onLive: () -> Unit,
     onPlatformLive: () -> Unit,
     onShortVideo: () -> Unit,
@@ -178,7 +191,7 @@ fun AppNavigationRail(
                 TvNavigationItem("电视", NavigationIcon.Live, screen == TvScreen.Live, onLive)
                 TvNavigationItem("直播", NavigationIcon.PlatformLive, screen == TvScreen.PlatformLive, onPlatformLive)
                 TvNavigationItem("短视频", NavigationIcon.ShortVideo, screen == TvScreen.ShortVideo, onShortVideo)
-                TvNavigationItem("推荐", NavigationIcon.Recommend, screen == TvScreen.AiRecommend, onAiRecommend)
+                TvNavigationItem("搜索", NavigationIcon.Search, screen.searchMode != null, onSearch)
                 Spacer(modifier = Modifier.weight(1f))
                 TvNavigationItem("设置", NavigationIcon.Settings, screen == TvScreen.Settings, onSettings)
             }
@@ -243,7 +256,7 @@ private enum class NavigationIcon(val glyph: String, val iconFont: Boolean = tru
     Live("\uEB34"),
     PlatformLive("\uE6E6"),
     ShortVideo("▶", iconFont = false), // 图标字体里没有合适的，用普通字符
-    Recommend("\uEB7D"),
+    Search(""),
     Settings("\uE6F0"),
 }
 
@@ -256,6 +269,12 @@ private fun NavigationGlyph(
     label: String,
 ) {
     val iconSize = LocalTvLayout.current.navigationIconSize
+    if (icon == NavigationIcon.Search) {
+        Box(Modifier.semantics { contentDescription = label }) {
+            SearchToolbarGlyph(SearchToolbarIcon.Search, tint, iconSize)
+        }
+        return
+    }
     val originalFontSize = if (icon == NavigationIcon.Live) 22 else 26
     val glyphSize = (originalFontSize * (iconSize.value / 24f)).sp
     Text(
@@ -609,42 +628,26 @@ fun HistoryItemCard(
     item: WatchHistoryItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onLongClick: ((byLongPress: Boolean) -> Unit)? = null, // 长按确认键（true）或菜单键（false）（历史页：删除这一条）
+    onDelete: ((Boolean) -> Unit)? = null,
+    touchActions: Boolean = false,
 ) {
     val shape = RoundedCornerShape(8.dp)
     var focused by remember { mutableStateOf(false) }
-    var longPressHandled by remember { mutableStateOf(false) }
+    val cardInput = if (touchActions && onDelete != null) {
+        Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClickLabel = "删除观看记录",
+            onLongClick = { onDelete(false) },
+        )
+    } else Modifier.clickable(onClick = onClick)
     Column(
         modifier = modifier
+            .then(onDelete?.let { Modifier.historyDeleteActions(it) } ?: Modifier)
             .tvFocusScale(shape = shape)
             .clip(shape)
             .onFocusChanged { focused = it.isFocused || it.hasFocus }
             .background(if (focused) Color(0xFF252525) else MaterialTheme.colorScheme.surface)
-            .onPreviewKeyEvent { event ->
-                if (onLongClick == null) return@onPreviewKeyEvent false
-                val native = event.nativeKeyEvent
-                val isOk = native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER || native.keyCode == AndroidKeyEvent.KEYCODE_ENTER
-                when {
-                    native.keyCode == AndroidKeyEvent.KEYCODE_MENU -> {
-                        if (event.type == KeyEventType.KeyUp) onLongClick(false)
-                        true
-                    }
-                    // 按住到一定时间立刻触发；之后的重复按键和松开由弹出的确认框自己吞掉（见 TvConfirmDialog）
-                    isOk && event.type == KeyEventType.KeyDown && native.repeatCount > 0 -> {
-                        if (!longPressHandled) {
-                            longPressHandled = true
-                            onLongClick(true)
-                        }
-                        true
-                    }
-                    isOk && event.type == KeyEventType.KeyUp && longPressHandled -> {
-                        longPressHandled = false
-                        true // 长按松开不再当作点击（继续播放）
-                    }
-                    else -> false
-                }
-            }
-            .clickable(onClick = onClick)
+            .then(cardInput)
             .focusable(),
     ) {
         Box(
@@ -681,6 +684,24 @@ fun HistoryItemCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (touchActions && onDelete != null) {
+                Box(modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)) {
+                    var menuOpen by remember { mutableStateOf(false) }
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.background(Color(0xB0000000), CircleShape)
+                            .semantics { contentDescription = "${item.movieName}的更多操作" },
+                    ) {
+                        Text("⋯", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("删除观看记录") }, onClick = {
+                            menuOpen = false
+                            onDelete(false)
+                        })
+                    }
+                }
+            }
         }
         LinearProgressIndicator(
             progress = { item.progressPercent / 100f },
@@ -704,6 +725,116 @@ fun HistoryItemCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+internal fun Modifier.historyDeleteActions(onDelete: (Boolean) -> Unit): Modifier = composed {
+    var longPressTriggered by remember { mutableStateOf(false) }
+    onPreviewKeyEvent { event ->
+        val native = event.nativeKeyEvent
+        val keyCode = native.keyCode
+        if (keyCode == AndroidKeyEvent.KEYCODE_MENU) {
+            if (event.type == KeyEventType.KeyUp && !native.isCanceled) onDelete(false)
+            return@onPreviewKeyEvent true
+        }
+        if (
+            keyCode != AndroidKeyEvent.KEYCODE_DPAD_CENTER &&
+            keyCode != AndroidKeyEvent.KEYCODE_ENTER &&
+            keyCode != AndroidKeyEvent.KEYCODE_NUMPAD_ENTER
+        ) {
+            return@onPreviewKeyEvent false
+        }
+        when (event.type) {
+            KeyEventType.KeyDown -> {
+                if (native.repeatCount == 0) {
+                    longPressTriggered = false
+                    false
+                } else {
+                    if (!longPressTriggered) {
+                        longPressTriggered = true
+                        onDelete(true)
+                    }
+                    true
+                }
+            }
+            KeyEventType.KeyUp -> {
+                val consumed = longPressTriggered
+                longPressTriggered = false
+                consumed
+            }
+            else -> longPressTriggered
+        }
+    }
+}
+
+internal data class HistoryDeleteRequest(val item: WatchHistoryItem, val heldOk: Boolean)
+
+internal data class HistoryDeleteFocus(
+    val item: WatchHistoryItem,
+    val index: Int,
+    val waitForRemoval: Boolean = true,
+)
+
+internal fun WatchHistoryItem.historyKey(): String = "$apiLineId:$movieId"
+
+@Composable
+internal fun DeleteHistoryDialog(
+    request: HistoryDeleteRequest?,
+    onDismiss: () -> Unit,
+    onDelete: (WatchHistoryItem) -> Unit,
+) {
+    if (request == null) return
+    HistoryConfirmDialog(
+        title = "删除观看记录",
+        message = "确定删除《${request.item.movieName}》的观看记录吗？",
+        confirmText = "删除",
+        onConfirm = { onDelete(request.item) },
+        onDismiss = onDismiss,
+        swallowHeldOk = request.heldOk,
+    )
+}
+
+@Composable
+internal fun HistoryConfirmDialog(
+    title: String,
+    message: String,
+    confirmText: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    swallowHeldOk: Boolean = false,
+) {
+    val cancelFocus = remember { FocusRequester() }
+    var armed by remember { mutableStateOf(!swallowHeldOk) }
+    val holdGuard = Modifier.onPreviewKeyEvent { event ->
+        val code = event.nativeKeyEvent.keyCode
+        val isOk = code == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+            code == AndroidKeyEvent.KEYCODE_ENTER ||
+            code == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER
+        if (armed || !isOk) return@onPreviewKeyEvent false
+        if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+            armed = true
+            return@onPreviewKeyEvent false
+        }
+        if (event.type == KeyEventType.KeyUp) armed = true
+        true
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(message) },
+        confirmButton = {
+            SettingsActionButton(text = confirmText, onClick = onConfirm, modifier = holdGuard)
+        },
+        dismissButton = {
+            SettingsActionButton(
+                text = "取消",
+                onClick = onDismiss,
+                modifier = Modifier.focusRequester(cancelFocus).then(holdGuard),
+            )
+        },
+    )
+    LaunchedEffect(Unit) {
+        cancelFocus.requestPlayerControlFocus()
     }
 }
 

@@ -6,6 +6,7 @@ data class AppSettings(
     val homeApiLineId: String = "liangzi",
     val homeSourcePromptHandled: Boolean = false,
     val customVideoApiLines: List<CustomVideoApiLine> = emptyList(),
+    val useDefaultVideoSources: Boolean = true,
     val showDoubanHot: Boolean = true,
     val theme: TvTheme = TvTheme.Default,
     val fontScale: TvFontScale = TvFontScale.Normal,
@@ -34,6 +35,8 @@ data class AppSettings(
     val deviceMode: DeviceMode = DeviceMode.Television,
     val defaultIntroSkipSeconds: Int = 0,
     val introSkipOverrides: Map<String, Int> = emptyMap(),
+    val defaultOutroSkipSeconds: Int = 0,
+    val outroSkipOverrides: Map<String, Int> = emptyMap(),
     val tvSources: TvSourceSettings = TvSourceSettings(),
     val playbackBufferSettings: PlaybackBufferSettings = PlaybackBufferSettings(),
 )
@@ -42,7 +45,9 @@ data class AppSettings(
 data class TvSourceSettings(
     val useDefaultSources: Boolean = true,
     val customSources: List<CustomTvSource> = emptyList(),
-)
+) {
+    val hasEnabledSources: Boolean get() = useDefaultSources || customSources.isNotEmpty()
+}
 
 @Serializable
 data class CustomTvSource(
@@ -56,7 +61,7 @@ data class CustomTvSource(
 
 enum class DeviceMode(val storageKey: String, val displayName: String, val description: String) {
     Television("tv", "电视模式", "电视和盒子保持横屏，竖屏短剧在横屏窗口中显示。"),
-    Mobile("mobile", "手机模式", "点播按影片比例切换横竖屏，电视直播使用手机布局。"),
+    Mobile("mobile", "手机模式", "浏览页面使用竖屏触控布局，点播按影片比例切换横竖屏。"),
     ;
 
     companion object {
@@ -95,6 +100,7 @@ enum class TvTheme(
 ) {
     Default("default", "默认主题"),
     Cinema("cinema", "影院主题"),
+    Immersive("immersive", "沉浸主题"),
     ;
 
     companion object {

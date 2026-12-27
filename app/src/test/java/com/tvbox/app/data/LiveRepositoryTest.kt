@@ -10,6 +10,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -17,8 +18,42 @@ import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class LiveRepositoryTest {
+    @Test
+    fun defaultTvPlaylistUsesPrimaryFirstAndFallsBackOnHttpErrorOrEmptyPlaylist() = runBlocking {
+        val primary = AtomicReference(200 to "\uFEFF测试,#genre#\n主源频道,https://example.test/primary")
+        val backupRequests = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/primary") { exchange ->
+            val (code, body) = primary.get()
+            val bytes = body.toByteArray()
+            exchange.sendResponseHeaders(code, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.createContext("/backup") { exchange ->
+            backupRequests.incrementAndGet()
+            val bytes = "测试,#genre#\n备用频道,https://example.test/backup".toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val repository = DefaultLiveRepository(listOf("$base/primary", "$base/backup"))
+            assertEquals(listOf("主源频道"), repository.getChannels().map { it.name })
+            assertEquals(0, backupRequests.get())
+            for (response in listOf(503 to "unavailable", 200 to "测试,#genre#")) {
+                primary.set(response)
+                assertEquals(listOf("备用频道"), repository.getChannels().map { it.name })
+            }
+            assertEquals(2, backupRequests.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
     @Test
     fun catalogKeepsIndividualSourcesAndMergesTheirLinesOnlyInAllChannels() = runBlocking {
         val firstChannel = LiveChannel(7, "央视", "同名频道", listOf(LiveChannelLine("线路1", "https://example.test/a")))
@@ -125,6 +160,89 @@ class LiveRepositoryTest {
         assertEquals(original, restored)
         assertEquals(listOf("CCTV-6 电影"), DefaultLiveRepository().getChannels(restored).map { it.name })
         assertEquals(TvSourceSettings(), Json.decodeFromString<TvSourceSettings>("{}"))
+    }
+
+    @Test
+    fun oldWebFieldsAreIgnoredWithoutLosingDefaultSwitchOrCustomSources() {
+        val config = """{
+            "useDefaultSources":false,"useWebSources":true,"webSource":{"id":"authorized-web"},
+            "customSources":[{"id":"one","name":"订阅","subscriptionUrl":"https://example.test/list","selectedGroups":["央视"],"channelCount":1}]
+        }"""
+        val decoder = Json { ignoreUnknownKeys = true }
+        val restored = decoder.decodeFromString<TvSourceSettings>(config)
+        assertFalse(restored.useDefaultSources)
+        assertEquals("https://example.test/list", restored.customSources.single().subscriptionUrl)
+        assertFalse(decoder.encodeToString(restored).contains("webSource"))
+    }
+
+    @Test
+    fun onlineSubscriptionsRefreshAtSixHoursAndKeepTheLastGoodListOnFailure() = runBlocking {
+        val requests = AtomicInteger()
+        val defaultRequests = AtomicInteger()
+        val response = AtomicReference("央视,#genre#\n旧频道,https://example.test/old.m3u8")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/custom") { exchange ->
+            requests.incrementAndGet()
+            val body = response.get()?.toByteArray()
+            if (body == null) {
+                exchange.sendResponseHeaders(503, -1)
+                exchange.close()
+            } else {
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+        }
+        server.createContext("/default") { exchange ->
+            defaultRequests.incrementAndGet()
+            exchange.sendResponseHeaders(503, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val storage = mutableMapOf<String, String>()
+            val cache = TvSubscriptionCache(storage::get, { id, text -> storage[id] = text }, { storage.remove(it) })
+            var now = 10_000L
+            fun repository() = DefaultLiveRepository(listOf("$base/default"), cache) { now }
+            val source = CustomTvSource("one", "自定义", "$base/custom", setOf("央视"), 1)
+            val local = CustomTvSource("local", "本地", null, setOf("央视"), 1)
+            val settings = TvSourceSettings(false, listOf(source))
+            val first = repository()
+            assertEquals(listOf("旧频道"), first.getChannels(settings).map { it.name })
+            assertEquals(1, requests.get())
+
+            now += TV_SUBSCRIPTION_REFRESH_MS - 1
+            val restarted = repository()
+            val before = checkNotNull(restarted.refreshCustomSubscriptions(listOf(source, local)))
+            assertEquals(listOf("one"), before.sources.map { it.id })
+            assertEquals(1L, before.nextCheckInMs)
+            assertEquals(1, requests.get())
+
+            now += 1
+            response.set(null)
+            val failed = checkNotNull(restarted.refreshCustomSubscriptions(listOf(source)))
+            assertEquals("旧频道", failed.sources.single().channels.single().name)
+            assertEquals(2, requests.get())
+            restarted.refreshCustomSubscriptions(listOf(source))
+            assertEquals(2, requests.get())
+
+            now += failed.nextCheckInMs
+            response.set("其他,#genre#\n未选分组,https://example.test/not-selected.m3u8\n央视,#genre#\n新频道,https://example.test/new.m3u8")
+            val updated = checkNotNull(restarted.refreshCustomSubscriptions(listOf(source)))
+            assertEquals("新频道", updated.sources.single().channels.single().name)
+            assertEquals(TV_SUBSCRIPTION_REFRESH_MS, updated.nextCheckInMs)
+            assertEquals(3, requests.get())
+
+            response.set("央视,#genre#\n手动更新,https://example.test/manual.m3u8")
+            assertEquals("手动更新", restarted.refreshCatalog(settings).allChannels.single().name)
+            assertEquals(4, requests.get())
+            assertEquals(0, defaultRequests.get())
+            restarted.forgetCustomSubscription(source.id)
+            assertTrue(storage.isEmpty())
+            assertNull(restarted.refreshCustomSubscriptions(listOf(local)))
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test

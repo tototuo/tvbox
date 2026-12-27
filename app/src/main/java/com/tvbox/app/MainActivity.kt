@@ -19,6 +19,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.LaunchedEffect
 import androidx.activity.viewModels
 import androidx.core.content.FileProvider
 import androidx.core.content.ContextCompat
@@ -41,6 +42,10 @@ import com.tvbox.app.data.LiveLinePreferences
 import com.tvbox.app.data.LocalTvSourceFileReader
 import com.tvbox.app.data.DefaultDoubanHotRepository
 import com.tvbox.app.data.DefaultMovieRepository
+import com.tvbox.app.data.homePageCache
+import com.tvbox.app.data.DefaultPlatformLiveRepository
+import com.tvbox.app.data.DefaultLiveRepository
+import com.tvbox.app.data.createTvSubscriptionCache
 import com.tvbox.app.data.SharedAppSettingsRepository
 import com.tvbox.app.data.SharedDoubanHotCache
 import com.tvbox.app.data.SharedHistoryRepository
@@ -52,7 +57,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tvbox.app.ui.TvBoxApp
 import com.tvbox.app.ui.TvBoxViewModel
 import com.tvbox.app.ui.TvScreen
+import com.tvbox.app.ui.searchModeForKey
 import com.tvbox.app.ui.SearchMenuShortcut
+import com.tvbox.app.ui.browseOrientation
+import com.tvbox.app.ui.useMobileLayout
+import com.tvbox.app.domain.TvTheme
 import com.tvbox.app.ui.theme.TVBoxTheme
 import java.io.File
 
@@ -119,6 +128,10 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             val state = viewModel.state.collectAsStateWithLifecycle().value
+            val orientation = state.browseOrientation()
+            LaunchedEffect(orientation) {
+                if (orientation != null && requestedOrientation != orientation) requestedOrientation = orientation
+            }
             TVBoxTheme(
                 theme = state.appSettings.theme,
                 fontScale = state.appSettings.fontScale,
@@ -155,11 +168,37 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val current = viewModel.state.value
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN &&
-            event.repeatCount > 0 && viewModel.state.value.screen == com.tvbox.app.ui.TvScreen.Home
+            event.repeatCount > 0 && current.screen == TvScreen.Home
         ) return true
+        if (current.screen == TvScreen.Home && current.homeSourcePicker == null && !current.updateDialogVisible) {
+            searchModeForKey(event.keyCode)?.let { mode ->
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) viewModel.openSearchMode(mode)
+                return true
+            }
+        }
+        if (!current.useMobileLayout && current.screen == TvScreen.Home && current.appSettings.theme == TvTheme.Immersive &&
+            current.homeSourcePicker == null && !current.updateDialogVisible
+        ) {
+            val action: (() -> Unit)? = when (event.keyCode) {
+                KeyEvent.KEYCODE_MENU -> {
+                    // The focused continue-watching card may consume Menu for history deletion.
+                    if (super.dispatchKeyEvent(event)) return true
+                    ({ viewModel.setImmersiveHomeNavigationVisible(!current.immersiveHomeNavigationVisible) })
+                }
+                KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> viewModel::openHistory
+                KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_NUMPAD_4 -> viewModel::openLive
+                KeyEvent.KEYCODE_5, KeyEvent.KEYCODE_NUMPAD_5 -> viewModel::openPlatformLive
+                KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_NUMPAD_6 -> viewModel::openSettings
+                else -> null
+            }
+            if (action != null) {
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) action()
+                return true
+            }
+        }
         if (event.keyCode == KeyEvent.KEYCODE_MENU) {
-            val current = viewModel.state.value
             val mode = current.phoneSearchMode.takeUnless {
                 current.screen == TvScreen.AiRecommend && !current.aiInputEnabled
             }
@@ -188,8 +227,10 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.syncVideoSources()
+        viewModel.setTvSubscriptionRefreshForeground(true)
     }
     override fun onPause() {
+        viewModel.setTvSubscriptionRefreshForeground(false)
         searchMenuShortcut.reset()
         super.onPause()
     }
@@ -204,6 +245,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startInAppSpeechRecognition() {
+        if (viewModel.state.value.screen != TvScreen.AiRecommend) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             viewModel.showAiMessage("当前设备不支持语音识别，请使用文字输入")
             return
@@ -270,6 +312,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleSpeechResults(results: Bundle?) {
+        val current = viewModel.state.value
+        if (current.screen != TvScreen.AiRecommend || !current.aiVoiceListening) return
         val text = results
             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             ?.firstOrNull()
@@ -494,7 +538,7 @@ private class TvBoxViewModelFactory(
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return TvBoxViewModel(
-            repository = DefaultMovieRepository(),
+            repository = DefaultMovieRepository(homePageCache = homePageCache(activity.applicationContext)),
             doubanHotRepository = DefaultDoubanHotRepository(
                 cache = SharedDoubanHotCache(activity.applicationContext),
             ),
@@ -502,6 +546,7 @@ private class TvBoxViewModelFactory(
             videoSourceCatalogRepository = videoSourceCatalogRepository(activity.applicationContext),
             appSettingsRepository = SharedAppSettingsRepository(activity.applicationContext),
             playbackHealthRepository = SharedPlaybackHealthRepository(activity.applicationContext),
+            liveRepository = DefaultLiveRepository(subscriptionCache = createTvSubscriptionCache(activity.applicationContext)),
             liveLinePreferences = LiveLinePreferences(activity.applicationContext),
             // 历史同步到 Android TV 主屏「接下来播放」
             historyRepository = WatchNextHistoryRepository(activity.applicationContext, SharedHistoryRepository(activity.applicationContext)),

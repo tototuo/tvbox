@@ -61,6 +61,7 @@ import com.tvbox.app.domain.Movie
 import com.tvbox.app.domain.WatchHistoryItem
 import com.tvbox.app.ui.components.ShortcutKeyLabel
 import com.tvbox.app.ui.components.formatPlaybackPosition
+import com.tvbox.app.ui.components.historyDeleteActions
 import com.tvbox.app.ui.components.rememberDoubanPosterRequest
 import com.tvbox.app.ui.theme.TvColors
 
@@ -124,7 +125,6 @@ private fun HomeShortcuts(actions: TvBoxViewModel, firstActionModifier: Modifier
     ) {
         HomeShortcut("历史", 1, HomeIcon.History, actions::openHistory, firstActionModifier)
         HomeShortcut("搜索", 2, HomeIcon.Search, actions::openSearch)
-        HomeShortcut("AI 推荐", 3, HomeIcon.Recommend, actions::openAiRecommend)
         HomeShortcut("电视", 4, HomeIcon.Tv, actions::openLive)
         HomeShortcut("直播", 5, HomeIcon.Live, actions::openPlatformLive)
         HomeShortcut("短视频", 6, HomeIcon.ShortVideo, actions::openShortVideo)
@@ -244,7 +244,12 @@ internal fun DefaultHomeDoubanCard(
 }
 
 @Composable
-internal fun DefaultHomeResumeCard(item: WatchHistoryItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun DefaultHomeResumeCard(
+    item: WatchHistoryItem,
+    onClick: () -> Unit,
+    onDelete: ((Boolean) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
     val episode = item.episodeTitle.ifBlank { "第 ${item.episodeIndex + 1} 集" }
     val duration = if (item.durationMs > 0) {
         val minutesLeft = (item.durationMs - item.positionMs).coerceAtLeast(0) / 60_000
@@ -257,6 +262,7 @@ internal fun DefaultHomeResumeCard(item: WatchHistoryItem, onClick: () -> Unit, 
         image = item.posterUrl,
         modifier = modifier,
         onClick = onClick,
+        onDelete = onDelete,
         aspectRatio = 438f / 220f,
     ) {
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(
@@ -285,6 +291,7 @@ private fun HomeCard(
     image: Any?,
     modifier: Modifier,
     onClick: () -> Unit,
+    onDelete: ((Boolean) -> Unit)? = null,
     subtitle: String = "",
     aspectRatio: Float = 284f / 256f,
     overlays: @Composable BoxScope.() -> Unit,
@@ -292,7 +299,9 @@ private fun HomeCard(
     var focused by remember { mutableStateOf(false) }
     var imageFailed by remember(image) { mutableStateOf(image == null || image == "") }
     Column(
-        modifier.onFocusChanged { focused = it.isFocused }
+        modifier
+            .then(onDelete?.let { Modifier.historyDeleteActions(it) } ?: Modifier)
+            .onFocusChanged { focused = it.isFocused }
             .clickable(role = Role.Button, onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -366,7 +375,6 @@ private enum class HomeIcon(val data: String) {
     Play("M8 4.5L20 12 8 19.5Z"),
     History("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2"),
     Search("M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15.5 15.5l4.5 4.5"),
-    Recommend("M11 2l2.4 6.6L20 11l-6.6 2.4L11 20l-2.4-6.6L2 11l6.6-2.4ZM19.5 16v6m-3-3h6"),
     Tv("M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 17v4m-4 0h8"),
     Live("M5 5h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM16 10l5-3v10l-5-3M8 9.5l4 2.5-4 2.5z"),
     ShortVideo("M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3ZM10 9l5 3-5 3V9Z"),

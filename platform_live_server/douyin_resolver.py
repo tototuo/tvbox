@@ -343,7 +343,7 @@ class DouyinResolver:
         qualities = options.get("qualities") if isinstance(options.get("qualities"), list) else []
         groups: dict[int, tuple[str, list[LiveStreamCandidate]]] = {}
         # 每档声明的（像素数, 码率）：未登录时“原画”会被降成超清，按实际参数选才拿得到真正最清楚的
-        scores: dict[int, tuple[int, int]] = {}
+        scores: dict[int, tuple[int, int, int]] = {}
         stream_data = pull_data.get("stream_data")
         decoded_stream: dict = {}
         if isinstance(stream_data, str) and stream_data.startswith("{"):
@@ -352,6 +352,8 @@ class DouyinResolver:
                 decoded_stream = parsed.get("data", parsed) if isinstance(parsed, dict) else {}
             except json.JSONDecodeError:
                 decoded_stream = {}
+        if not isinstance(decoded_stream, dict):
+            decoded_stream = {}
         for quality in qualities:
             if not isinstance(quality, dict):
                 continue
@@ -360,6 +362,8 @@ class DouyinResolver:
             sdk_key = text(quality.get("sdk_key"))
             source = decoded_stream.get(sdk_key, {}) if sdk_key else {}
             main = source.get("main", {}) if isinstance(source, dict) else {}
+            if not isinstance(main, dict):
+                continue
             urls = [main.get("flv"), main.get("hls")]
             candidates = self._url_candidates(urls)
             if candidates:
@@ -367,6 +371,8 @@ class DouyinResolver:
                 score = self._declared_score(main.get("sdk_params"), sdk_key=sdk_key)
                 if score:
                     scores[level] = score
+                else:
+                    scores.pop(level, None)
         if not groups:
             groups = self._fallback_quality_groups(room, qualities)
         if not groups:
@@ -380,6 +386,9 @@ class DouyinResolver:
                 scores,
                 key=lambda level: (scores[level][0], scores[level][1], scores[level][2], -level),
             )
+            unmeasured_level = max((level for level in groups if level not in scores), default=best_level)
+            if scores[best_level][0] == 0 and unmeasured_level > best_level:
+                best_level = unmeasured_level
         else:
             best_level = max(groups)
         name, candidates = groups[best_level]

@@ -16,6 +16,8 @@ import com.tvbox.app.domain.TvTheme
 import com.tvbox.app.domain.VideoDecoderMode
 import com.tvbox.app.domain.VideoScaleMode
 import com.tvbox.app.domain.MAX_INTRO_SKIP_SECONDS
+import com.tvbox.app.domain.MAX_OUTRO_SKIP_SECONDS
+import com.tvbox.app.domain.normalizedSkipOverrides
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -42,6 +44,7 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
                 ?: AppSettings().homeApiLineId,
             homeSourcePromptHandled = prefs.getBoolean(KEY_HOME_SOURCE_PROMPT_HANDLED, false),
             customVideoApiLines = readCustomVideoApiLines(),
+            useDefaultVideoSources = prefs.getBoolean(KEY_USE_DEFAULT_VIDEO_SOURCES, true),
             showDoubanHot = prefs.getBoolean(KEY_SHOW_DOUBAN_HOT, true),
             theme = TvTheme.fromStorageKey(prefs.getString(KEY_THEME, TvTheme.Default.storageKey)),
             fontScale = TvFontScale.fromStorageKey(prefs.getString(KEY_FONT_SCALE, TvFontScale.Normal.storageKey)),
@@ -70,7 +73,12 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             defaultIntroSkipSeconds = prefs.getInt(KEY_INTRO_SKIP_DEFAULT, 0).coerceIn(0, MAX_INTRO_SKIP_SECONDS),
             introSkipOverrides = runCatching {
                 json.decodeFromString<Map<String, Int>>(prefs.getString(KEY_INTRO_SKIP_OVERRIDES, "{}").orEmpty())
-                    .mapValues { it.value.coerceIn(0, MAX_INTRO_SKIP_SECONDS) }
+                    .normalizedSkipOverrides(MAX_INTRO_SKIP_SECONDS)
+            }.getOrDefault(emptyMap()),
+            defaultOutroSkipSeconds = prefs.getInt(KEY_OUTRO_SKIP_DEFAULT, 0).coerceIn(0, MAX_OUTRO_SKIP_SECONDS),
+            outroSkipOverrides = runCatching {
+                json.decodeFromString<Map<String, Int>>(prefs.getString(KEY_OUTRO_SKIP_OVERRIDES, "{}").orEmpty())
+                    .normalizedSkipOverrides(MAX_OUTRO_SKIP_SECONDS)
             }.getOrDefault(emptyMap()),
             tvSources = runCatching {
                 json.decodeFromString<TvSourceSettings>(prefs.getString(KEY_TV_SOURCES, "{}").orEmpty())
@@ -87,6 +95,7 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             .putString(KEY_HOME_API_LINE_ID, settings.homeApiLineId)
             .putBoolean(KEY_HOME_SOURCE_PROMPT_HANDLED, settings.homeSourcePromptHandled)
             .putString(KEY_CUSTOM_VIDEO_API_LINES, json.encodeToString(settings.customVideoApiLines))
+            .putBoolean(KEY_USE_DEFAULT_VIDEO_SOURCES, settings.useDefaultVideoSources)
             .putBoolean(KEY_SHOW_DOUBAN_HOT, settings.showDoubanHot)
             .putString(KEY_THEME, settings.theme.storageKey)
             .putString(KEY_FONT_SCALE, settings.fontScale.storageKey)
@@ -115,6 +124,8 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             .putString(KEY_DEVICE_MODE, settings.deviceMode.storageKey)
             .putInt(KEY_INTRO_SKIP_DEFAULT, settings.defaultIntroSkipSeconds.coerceIn(0, MAX_INTRO_SKIP_SECONDS))
             .putString(KEY_INTRO_SKIP_OVERRIDES, json.encodeToString(settings.introSkipOverrides))
+            .putInt(KEY_OUTRO_SKIP_DEFAULT, settings.defaultOutroSkipSeconds.coerceIn(0, MAX_OUTRO_SKIP_SECONDS))
+            .putString(KEY_OUTRO_SKIP_OVERRIDES, json.encodeToString(settings.outroSkipOverrides))
             .putString(KEY_TV_SOURCES, json.encodeToString(settings.tvSources))
             .apply()
         settings
@@ -150,6 +161,7 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
         const val KEY_HOME_API_LINE_ID = "home_api_line_id"
         const val KEY_HOME_SOURCE_PROMPT_HANDLED = "home_source_prompt_handled"
         const val KEY_CUSTOM_VIDEO_API_LINES = "custom_video_api_lines"
+        const val KEY_USE_DEFAULT_VIDEO_SOURCES = "use_default_video_sources"
         const val KEY_SHOW_DOUBAN_HOT = "show_douban_hot"
         const val KEY_THEME = "theme"
         const val KEY_FONT_SCALE = "font_scale"
@@ -178,6 +190,8 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
         const val KEY_DEVICE_MODE = "device_mode"
         const val KEY_INTRO_SKIP_DEFAULT = "intro_skip_default_seconds"
         const val KEY_INTRO_SKIP_OVERRIDES = "intro_skip_movie_overrides"
+        const val KEY_OUTRO_SKIP_DEFAULT = "outro_skip_default_seconds"
+        const val KEY_OUTRO_SKIP_OVERRIDES = "outro_skip_movie_overrides"
         const val KEY_TV_SOURCES = "tv_sources"
     }
 }

@@ -9,19 +9,138 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.toList
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.random.Random
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MovieRepositoryTest {
+    @Test
+    fun movieListsSearchesAndCategoriesReuseResultsUntilTheirLongCacheExpires() = runBlocking {
+        val source = line("primary")
+        val requests = AtomicInteger()
+        var now = 1_000L
+        val repo = DefaultMovieRepository(
+            builtInApiLines = listOf(source),
+            apiFactory = {
+                fakeApi { _, _, _, _, _, _ ->
+                    requests.incrementAndGet()
+                    response(vod(1, "影片")).copy(categories = listOf(CategoryDto(typeId = 21, typeName = "电影")))
+                }
+            },
+            nowMs = { now },
+            cacheRandom = Random(12),
+        )
+        suspend fun load() {
+            repo.getCategories(source.id)
+            repo.getMovies(source.id, page = 1, typeId = 1)
+            assertEquals("影片", repo.searchProgressively(source.id, 1, "影片").toList().last().movies.single().name)
+        }
+
+        load()
+        now += 20 * 60 * 60_000L + 2 * 60_000L
+        load()
+        assertEquals(3, requests.get())
+        repo.searchProgressively(source.id, 1, "影片", retryUnavailableSources = true).toList()
+        assertEquals(4, requests.get())
+
+        now += 29 * 60_000L
+        load()
+        assertEquals(6, requests.get())
+    }
+
+    @Test
+    fun homeFirstPageAndImmersivePreviewSurviveRestartWithoutStoringPlaybackUrls() = runBlocking {
+        val source = line("home")
+        val other = line("probe")
+        val started = 500L
+        var now = started
+        var disk: String? = null
+        var movieName = "上次成功的影片"
+        var empty = false
+        fun newRepository(homeSource: ApiLine = source) = DefaultMovieRepository(
+            builtInApiLines = listOf(homeSource, other),
+            apiFactory = {
+                fakeApi { _, _, _, _, _, _ ->
+                    if (empty) response() else response(vod(1, movieName, sourceName = "m3u8", episodeUrl = "https://cdn.test/old.m3u8"))
+                }
+            },
+            nowMs = { now },
+            homePageCache = HomePageCache(read = { disk }, write = { disk = it; true }),
+            cacheRandom = Random(22),
+        )
+        val original = newRepository()
+        original.getHomeCatalogMovies(source.id, 1)
+        original.getHomePreview(source.id, listOf(10, 11))
+        original.probeHomeCatalog(other.id)
+        assertTrue(checkNotNull(disk).contains("上次成功的影片"))
+        assertFalse(checkNotNull(disk).contains("old.m3u8"))
+        val expiries = Json.parseToJsonElement(checkNotNull(disk)).jsonObject.values.map {
+            it.jsonObject.getValue("expiresAtMs").jsonPrimitive.content.toLong()
+        }
+        assertEquals(2, expiries.size)
+        assertTrue(expiries.all { it - started in (20 * 60 + 3) * 60_000L..(20 * 60 + 30) * 60_000L })
+
+        val restored = newRepository()
+        assertEquals(movieName, restored.getCachedHomePage(source.id)?.movies?.single()?.name)
+        assertEquals(movieName, restored.getCachedHomePage(source.id, listOf(10, 11))?.movies?.single()?.name)
+        assertNull(restored.getCachedHomePage(other.id))
+        assertNull(newRepository(source.copy(baseUrls = listOf("https://changed.test/"))).getCachedHomePage(source.id))
+
+        empty = true
+        assertTrue(restored.refreshHomeCatalog(source.id).movies.isEmpty())
+        assertEquals(movieName, restored.getCachedHomePage(source.id)?.movies?.single()?.name)
+        now = expiries.max()
+        assertNull(newRepository().getCachedHomePage(source.id))
+        assertNull(newRepository().getCachedHomePage(source.id, listOf(10, 11)))
+    }
+
+    @Test
+    fun longLivedDetailShowsMetadataBeforeRefreshingItsPlaybackAddresses() = runBlocking {
+        val source = line("primary")
+        var now = 1_000L
+        val requests = AtomicInteger()
+        val repo = DefaultMovieRepository(
+            builtInApiLines = listOf(source),
+            apiFactory = {
+                fakeApi { _, _, _, _, _, _ ->
+                    val version = requests.incrementAndGet()
+                    response(vod(1, "影片 $version", sourceName = "m3u8", episodeUrl = "https://cdn.test/$version.m3u8"))
+                }
+            },
+            nowMs = { now },
+        )
+
+        repo.getDetailProgressively(source.id, 1).toList()
+        now += 19 * 60 * 60_000L
+        val updates = repo.getDetailProgressively(source.id, 1).toList()
+        assertEquals(2, updates.size)
+        assertTrue(updates.first().cachedPreview)
+        assertEquals("影片 1", updates.first().movie.name)
+        assertTrue(updates.first().movie.playSources.isEmpty())
+        assertFalse(updates.last().cachedPreview)
+        assertEquals("https://cdn.test/2.m3u8", updates.last().movie.playSources.single().episodes.single().url)
+        assertEquals(2, requests.get())
+
+        now += (20 * 60 + 31) * 60_000L
+        assertFalse(repo.getDetailProgressively(source.id, 1).toList().single().cachedPreview)
+        assertEquals(3, requests.get())
+    }
+
     @Test
     fun homeCatalogCombinesTypeAreaYearAndGenreAndKeepsThemOnNextPage() = runBlocking {
         val source = ApiLine("filtered", "筛选源", listOf("https://api.ffzyapi.com/api.php/provide/vod/"))
@@ -506,6 +625,42 @@ class MovieRepositoryTest {
         episodeUrl = "https://primary.test/3", positionMs = 5_000, durationMs = 10_000,
         updatedAtEpochMs = 1, movieYear = "2026",
     )
+
+    @Test
+    fun disablingDefaultsRemovesThemFromSearchAndResumeUntilReenabled() = runBlocking {
+        val builtIn = line("built_in")
+        val user = line("user_only")
+        val item = resumeRecord().copy(apiLineId = builtIn.id, apiLineName = builtIn.name)
+        val searched = ConcurrentLinkedQueue<String>()
+        val repo = repository(listOf(builtIn), mapOf(
+            builtIn.baseUrls.single() to fakeApi { _, _, _, keyword, _, _ ->
+                if (keyword == null) response(vod(1, "默认影片"))
+                else {
+                    searched += "default"
+                    response(vod(2, "默认结果"))
+                }
+            },
+            user.baseUrls.single() to fakeApi { _, _, _, keyword, _, _ ->
+                if (keyword == null) response(vod(3, "用户影片"))
+                else {
+                    searched += "custom"
+                    response(vod(4, "用户结果"))
+                }
+            },
+        ))
+        repo.updateCustomApiLines(listOf(user))
+        repo.setDefaultApiLinesEnabled(false)
+        assertEquals(listOf(user), repo.apiLines)
+        assertEquals("用户影片", repo.probeHomeCatalog(user.id).movies.single().name)
+        assertTrue(runCatching { repo.getMovies(builtIn.id, 1) }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals("用户结果", repo.searchProgressively(user.id, 1, "影片", false).last().movies.single().name)
+        assertEquals(listOf("custom"), searched.toList())
+        assertTrue(repo.findResumeSources(item).toList().isEmpty())
+        repo.setDefaultApiLinesEnabled(true)
+        assertEquals(listOf(builtIn, user), repo.apiLines)
+        assertEquals("默认结果", repo.searchProgressively(builtIn.id, 1, "影片", false).last().movies.first().name)
+        assertEquals("默认影片", repo.probeHomeCatalog(builtIn.id).movies.single().name)
+    }
 
     @Test
     fun replacingDefaultsKeepsCustomSourcesAndDoesNotReuseOldCatalogCache() = runBlocking {

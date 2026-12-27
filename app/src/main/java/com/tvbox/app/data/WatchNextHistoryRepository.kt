@@ -36,8 +36,8 @@ class WatchNextHistoryRepository(
         return history
     }
 
-    override suspend fun deleteItem(apiLineId: String, movieId: Int): List<WatchHistoryItem> {
-        val history = delegate.deleteItem(apiLineId, movieId)
+    override suspend fun deleteItem(item: WatchHistoryItem): List<WatchHistoryItem> {
+        val history = delegate.deleteItem(item)
         sync(history) // 主屏「接下来播放」里也一起删掉
         return history
     }

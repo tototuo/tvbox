@@ -40,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,8 +73,12 @@ import com.tvbox.app.domain.PlaybackIssueType
 import com.tvbox.app.domain.PlaybackIssueNotice
 import com.tvbox.app.domain.PlaybackResumeAnchor
 import com.tvbox.app.domain.IntroSkipPolicy
-import com.tvbox.app.domain.introSkipKey
+import com.tvbox.app.domain.OutroSkipAction
+import com.tvbox.app.domain.OutroSkipPolicy
+import com.tvbox.app.domain.correspondingEpisodeIndex
 import com.tvbox.app.domain.introSkipSeconds
+import com.tvbox.app.domain.outroSkipSeconds
+import com.tvbox.app.domain.playbackSkipTitle
 import com.tvbox.app.domain.SlowBufferReason
 import com.tvbox.app.ui.components.ErrorState
 import com.tvbox.app.ui.components.LoadingState
@@ -106,6 +111,12 @@ fun PlayerScreen(
         return
     }
 
+    val originalHistory = state.historyResume?.item
+    val skipTitle = remember(movie.apiLineId, movie.id, movie.name, movie.year, originalHistory) {
+        movie.playbackSkipTitle(originalHistory)
+    }
+    LaunchedEffect(skipTitle) { actions.migrateCurrentPlaybackSkipSettings() }
+    val latestSkipTitle by rememberUpdatedState(skipTitle)
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     FullscreenWhilePlayingPageVisible(activity)
@@ -140,6 +151,9 @@ fun PlayerScreen(
     var readyHistoryMediaId by remember { mutableStateOf<String?>(null) }
     var readyHistoryDurationMs by remember { mutableStateOf(0L) }
     val introPolicy = remember { IntroSkipPolicy() }
+    val outroPolicy = remember { OutroSkipPolicy() }
+    var skippedIntroUntilMs by remember { mutableStateOf(0L) }
+    var outroCompletedAtMs by remember { mutableStateOf<Long?>(null) }
     fun isCurrentPlayback(): Boolean = player.currentMediaItem?.mediaId?.let {
         it == actions.state.value.currentPlaybackKey()
     } == true
@@ -148,7 +162,7 @@ fun PlayerScreen(
         val mediaId = player.currentMediaItem?.mediaId ?: return
         if (mediaId != readyHistoryMediaId || mediaId != snapshot.currentPlaybackKey()) return
         if (durationMs > 0L) readyHistoryDurationMs = durationMs
-        val position = if (player.playbackState == Player.STATE_READY) positionMs
+        val position = outroCompletedAtMs ?: if (player.playbackState == Player.STATE_READY) positionMs
             else resumeAnchor.positionForFailure(positionMs)
         actions.savePlaybackProgress(position, readyHistoryDurationMs, snapshot)
     }
@@ -216,21 +230,44 @@ fun PlayerScreen(
     }
 
     fun beginEpisodeIntro() {
-        val current = actions.state.value
-        val currentMovie = current.detailMovie ?: return
-        introPolicy.begin(true, current.appSettings.introSkipSeconds(currentMovie.apiLineId, currentMovie.id))
+        introPolicy.begin(true, actions.state.value.appSettings.introSkipSeconds(latestSkipTitle))
     }
     LaunchedEffect(player) {
         while (true) {
             delay(200)
             if (!session.canPlay || !isCurrentPlayback() || player.playbackState != Player.STATE_READY) continue
-            val target = introPolicy.target(player.currentPosition, player.duration, player.isCurrentMediaItemSeekable)
-                ?: continue
-            bufferMonitor.onSeekStarted(SystemClock.elapsedRealtime())
-            player.seekTo(target)
-            resumeAnchor.update(target)
-            saveCurrentProgress(target, player.duration)
-            seekGesturePrompt = "已跳过片头 ${target / 1_000} 秒"
+            val duration = player.duration
+            val position = player.currentPosition
+            val seekable = player.isCurrentMediaItemSeekable
+            val introTarget = introPolicy.target(position, duration, seekable)
+            if (introTarget != null) {
+                bufferMonitor.onSeekStarted(SystemClock.elapsedRealtime())
+                player.seekTo(introTarget)
+                resumeAnchor.update(introTarget)
+                skippedIntroUntilMs = introTarget
+                saveCurrentProgress(introTarget, player.duration)
+                seekGesturePrompt = "已跳过片头 ${introTarget / 1_000} 秒"
+                seekGesturePromptNonce++
+                continue
+            }
+            if (!player.isPlaying || scrubbing || controlsPanel != PlayerPanel.None || player.isCurrentMediaItemLive) continue
+            val current = actions.state.value
+            val nextIndex = player.currentMediaItemIndex + 1
+            val action = outroPolicy.action(
+                position, duration, current.appSettings.outroSkipSeconds(latestSkipTitle),
+                seekable, hasNextEpisode = nextIndex < player.mediaItemCount, skippedIntroUntilMs = skippedIntroUntilMs,
+            ) ?: continue
+            saveCurrentProgress(duration, duration)
+            if (action == OutroSkipAction.NextEpisode) {
+                player.seekTo(nextIndex, 0L)
+                beginEpisodeIntro()
+            } else {
+                outroCompletedAtMs = duration
+                resumeAnchor.update(duration)
+                session.pause(player)
+                player.seekTo(duration)
+            }
+            seekGesturePrompt = if (action == OutroSkipAction.NextEpisode) "已跳过片尾 · 播放下一集" else "已跳过片尾"
             seekGesturePromptNonce++
         }
     }
@@ -261,7 +298,9 @@ fun PlayerScreen(
     val handlePlaybackIssue = issue@ { issueType: PlaybackIssueType, switchPrefix: String, finalPrefix: String,
         message: String, localDecoderFailure: Boolean ->
         val currentState = actions.state.value
-        if (!isCurrentPlayback() || (!session.canPlay && issueType != PlaybackIssueType.Error)) return@issue
+        if (!isCurrentPlayback() || outroCompletedAtMs != null ||
+            (!session.canPlay && issueType != PlaybackIssueType.Error)
+        ) return@issue
         val resumePosition = resumeAnchor.positionForFailure(player.currentPosition)
         saveCurrentProgress(resumePosition, player.duration.takeIf { it > 0 } ?: 0)
         val issueToRecord = if (!localDecoderFailure && attemptTracker.shouldRecordIssue(currentState.currentPlaybackKey(), issueType)) {
@@ -360,6 +399,9 @@ fun PlayerScreen(
                         loadedState.copy(playerEpisodeIndex = player.currentMediaItemIndex).currentPlaybackKey() !=
                         player.currentMediaItem?.mediaId) return
                     introPolicy.cancel()
+                    if (outroCompletedAtMs?.let { newPosition.positionMs < it } == true) {
+                        outroCompletedAtMs = null
+                    }
                     resumeAnchor.update(newPosition.positionMs)
                     bufferMonitor.onSeekStarted(SystemClock.elapsedRealtime())
                     bufferingPlaybackKey = null
@@ -383,6 +425,9 @@ fun PlayerScreen(
                     resumeAnchor.update(player.currentPosition)
                     readyHistoryMediaId = null
                     readyHistoryDurationMs = 0L
+                    skippedIntroUntilMs = 0L
+                    outroCompletedAtMs = null
+                    outroPolicy.beginMedia()
                     failedSourceIndexes = emptySet()
                     playbackIssue = null
                     playbackNotice = null
@@ -462,16 +507,23 @@ fun PlayerScreen(
             activity.requestedOrientation = requested
         }
     }
-    DisposableEffect(activity) {
-        onDispose { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
-    }
-
     LaunchedEffect(playbackSources) {
+        val previousEpisodeIndex = player.currentMediaItemIndex
+        val previousSource = loadedState.detailMovie?.playSources?.getOrNull(loadedState.playerSourceIndex)
+        val previousEpisode = previousSource?.episodes?.getOrNull(previousEpisodeIndex)
+        val sameEpisode = previousEpisode != null &&
+            loadedState.copy(playerEpisodeIndex = previousEpisodeIndex).currentPlaybackKey() == player.currentMediaItem?.mediaId &&
+            loadedState.detailMovie?.apiLineId == movie.apiLineId && loadedState.detailMovie?.id == movie.id &&
+            (if (previousSource == source) previousEpisodeIndex
+            else correspondingEpisodeIndex(source, previousEpisode.title, previousEpisodeIndex)) == state.playerEpisodeIndex
         loadedState = state
         readyHistoryMediaId = null
         readyHistoryDurationMs = 0L
+        if (!sameEpisode) skippedIntroUntilMs = 0L
+        outroCompletedAtMs = null
+        outroPolicy.beginMedia()
         resumeAnchor.update(state.playerStartPositionMs)
-        introPolicy.begin(state.playerCanSkipIntro, state.appSettings.introSkipSeconds(movie.apiLineId, movie.id))
+        introPolicy.onPlaylistLoaded(sameEpisode, state.playerCanSkipIntro, state.appSettings.introSkipSeconds(skipTitle))
         actions.consumeIntroStartRequest(state.currentPlaybackKey())
         playbackIssue = null
         bufferingPlaybackKey = null
@@ -939,9 +991,16 @@ fun PlayerScreen(
                 positionMs = uiPosition, durationMs = uiDuration, playing = uiPlaying,
                 speed = state.playerSpeed, panel = controlsPanel, diagnostics = diagnostics,
                 videoScaleMode = state.appSettings.videoScaleMode,
-                defaultIntroSeconds = state.appSettings.defaultIntroSkipSeconds,
-                introSecondsOverride = state.appSettings.introSkipOverrides[introSkipKey(movie.apiLineId, movie.id)],
-                onIntroSeconds = actions::updateMovieIntroSkipSeconds,
+                introSkip = SkipDurationSetting(
+                    state.appSettings.defaultIntroSkipSeconds,
+                    skipTitle.overrideIn(state.appSettings.introSkipOverrides),
+                    actions::updateMovieIntroSkipSeconds,
+                ),
+                outroSkip = SkipDurationSetting(
+                    state.appSettings.defaultOutroSkipSeconds,
+                    skipTitle.overrideIn(state.appSettings.outroSkipOverrides),
+                    actions::updateMovieOutroSkipSeconds,
+                ),
                 onPanel = { controlsPanel = it; controlsInteraction++ },
                 onToggle = { togglePlaybackByGesture(); controlsInteraction++ },
                 onEpisode = { index ->

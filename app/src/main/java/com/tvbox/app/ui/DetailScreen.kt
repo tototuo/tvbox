@@ -1,6 +1,5 @@
 ﻿package com.tvbox.app.ui
 
-import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -28,16 +30,17 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -46,7 +49,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
@@ -59,14 +65,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.tvbox.app.ui.components.tvFocusScale
+import androidx.compose.ui.window.Dialog
 import com.tvbox.app.domain.Movie
 import com.tvbox.app.domain.PlayEpisode
 import com.tvbox.app.domain.PlaybackAgent
 import com.tvbox.app.domain.PlaybackHealthSnapshot
-import kotlinx.coroutines.launch
 import com.tvbox.app.domain.PlaybackIssueType
 import com.tvbox.app.domain.PlaySource
+import com.tvbox.app.domain.TvTheme
 import com.tvbox.app.domain.playbackHealthKey
 import com.tvbox.app.ui.components.CategoryPill
 import com.tvbox.app.ui.components.ErrorState
@@ -80,9 +86,22 @@ import com.tvbox.app.ui.theme.TvLayout
 
 private val EpisodeButtonHorizontalPadding = 12.dp
 private val EpisodeButtonVerticalPadding = 10.dp
+private const val DetailGridHeaderKey = "detail-header"
 
 @Composable
 fun DetailScreen(
+    state: TvBoxUiState,
+    actions: TvBoxViewModel,
+) {
+    if (state.appSettings.theme == TvTheme.Immersive) {
+        ImmersiveDetailScreen(state = state, actions = actions)
+        return
+    }
+    ClassicDetailScreen(state = state, actions = actions)
+}
+
+@Composable
+private fun ClassicDetailScreen(
     state: TvBoxUiState,
     actions: TvBoxViewModel,
 ) {
@@ -99,139 +118,213 @@ fun DetailScreen(
                 onRetry = actions::goBack,
                 modifier = Modifier.padding(padding),
             )
-            else -> {
-                val movie = state.detailMovie
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding),
-                ) {
-                    val compact = maxHeight < 560.dp
-                    val posterWidth = if (compact) 136.dp else 210.dp
-                    val horizontalGap = if (compact) 18.dp else 28.dp
-                    val headerMaxHeight = if (compact) 235.dp else 330.dp
-                    val descriptionLines = if (compact) 3 else 5
-                    val sectionGap = if (compact) 10.dp else 20.dp
-                    val selectedSource = movie.playSources.getOrNull(state.selectedSourceIndex)
-                    val canPlay = selectedSource?.episodes?.isNotEmpty() == true
-                    var descriptionDialogVisible by remember(movie.id) { mutableStateOf(false) }
-
-                    if (descriptionDialogVisible) {
-                        MovieDescriptionDialog(
-                            movie = movie,
-                            onDismiss = { descriptionDialogVisible = false },
-                        )
-                    }
-
-                    Column(modifier = Modifier.fillMaxSize()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = headerMaxHeight),
-                    ) {
-                        PosterImage(
-                            movie = movie,
-                            modifier = Modifier
-                                .width(posterWidth)
-                                .aspectRatio(2f / 3f),
-                        )
-                        Spacer(modifier = Modifier.width(horizontalGap))
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .verticalScroll(rememberScrollState()),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = movie.name,
-                                        style = MaterialTheme.typography.headlineLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        SmallMeta(movie.typeName)
-                                        SmallMeta(movie.year)
-                                        SmallMeta(movie.remarks)
-                                    }
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    DetailActionButton(
-                                        text = "立即播放",
-                                        enabled = canPlay,
-                                        onClick = {
-                                            actions.openPlayer(
-                                                state.selectedSourceIndex,
-                                                state.selectedEpisodeIndex,
-                                            )
-                                        },
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    DetailActionButton(
-                                        text = "返回",
-                                        onClick = actions::goBack,
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(if (compact) 6.dp else 14.dp))
-                            InfoLine(label = "主演", value = movie.actor)
-                            InfoLine(label = "导演", value = movie.director)
-                            val areaAndLang = listOf(movie.area, movie.language).filter { it.isNotBlank() }.joinToString(" · ")
-                            InfoLine(label = "地区/语言", value = areaAndLang)
-                            Spacer(modifier = Modifier.height(if (compact) 6.dp else 10.dp))
-                            DetailDescriptionCard(
-                                description = movie.description.ifBlank { "暂无简介" },
-                                maxLines = descriptionLines,
-                                onClick = { descriptionDialogVisible = true },
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(sectionGap))
-                    Text(
-                        text = "播放线路",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    if (
-                        state.detailTotalSources > 1 &&
-                        state.detailCompletedSources < state.detailTotalSources
-                    ) {
-                        Text(
-                            text = "正在补充播放线路（${state.detailCompletedSources}/${state.detailTotalSources}）",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    PlaySourceTabs(
-                        movie = movie,
-                        selectedIndex = state.selectedSourceIndex,
-                        selectedEpisodeIndex = state.selectedEpisodeIndex,
-                        playbackHealth = state.playbackHealth,
-                        onSelect = actions::selectPlaySource,
-                    )
-                    Spacer(modifier = Modifier.height(if (compact) 10.dp else 16.dp))
-                    EpisodeGrid(
-                        source = movie.playSources.getOrNull(state.selectedSourceIndex),
-                        selectedEpisodeIndex = state.selectedEpisodeIndex,
-                        onEpisode = { episodeIndex -> actions.openPlayer(state.selectedSourceIndex, episodeIndex) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    }
-                }
+            else -> key(state.detailMovie.apiLineId, state.detailMovie.id) {
+                ClassicDetailContent(state, actions, state.detailMovie, Modifier.padding(padding))
             }
         }
     }
 }
 
 @Composable
-private fun PlaySourceTabs(
+private fun ClassicDetailContent(
+    state: TvBoxUiState,
+    actions: TvBoxViewModel,
+    movie: Movie,
+    modifier: Modifier,
+) {
+    val source = movie.playSources.getOrNull(state.selectedSourceIndex)
+    val playFocus = remember { FocusRequester() }
+    val backFocus = remember { FocusRequester() }
+    val expandFocus = remember { FocusRequester() }
+    var returningFromPlayback by rememberSaveable { mutableStateOf(false) }
+    val restoreEpisode = remember { returningFromPlayback || state.selectedEpisodeIndex > 0 }
+    val canPlay = source?.episodes?.isNotEmpty() == true
+    var expanded by remember { mutableStateOf(false) }
+    var restoreExpandFocus by remember { mutableStateOf(false) }
+    if (expanded) FullMovieDetails(movie) {
+        expanded = false
+        restoreExpandFocus = true
+    }
+    LaunchedEffect(Unit) {
+        returningFromPlayback = false
+        if (!restoreEpisode || !canPlay) {
+            (if (canPlay) playFocus else backFocus).requestPlayerControlFocus()
+        }
+    }
+    LaunchedEffect(restoreExpandFocus) {
+        if (restoreExpandFocus) {
+            expandFocus.requestPlayerControlFocus()
+            restoreExpandFocus = false
+        }
+    }
+    val playEpisode: (Int) -> Unit = { episodeIndex ->
+        returningFromPlayback = true
+        actions.openPlayer(state.selectedSourceIndex, episodeIndex)
+    }
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val compact = maxHeight < 560.dp
+        val narrow = maxWidth < 540.dp
+        EpisodeGrid(
+            source = source,
+            selectedEpisodeIndex = state.selectedEpisodeIndex,
+            onEpisode = playEpisode,
+            restoreEpisodeOnEntry = restoreEpisode,
+        ) {
+            Column {
+                ClassicDetailHeader(
+                    movie = movie, compact = compact, narrow = narrow, canPlay = canPlay,
+                    playFocus = playFocus, expandFocus = expandFocus, backFocus = backFocus,
+                    onPlay = { playEpisode(state.selectedEpisodeIndex) },
+                    onExpand = { expanded = true },
+                    onBack = { actions.goBack() },
+                )
+                Spacer(Modifier.height(if (compact) 12.dp else 24.dp))
+                Text("播放线路", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (state.detailTotalSources > 1 && state.detailCompletedSources < state.detailTotalSources) {
+                    Text(
+                        "正在补充播放线路（${state.detailCompletedSources}/${state.detailTotalSources}）",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                PlaySourceTabs(
+                    movie, state.selectedSourceIndex, state.selectedEpisodeIndex,
+                    state.playbackHealth, actions::selectPlaySource,
+                )
+                Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ClassicDetailHeader(
+    movie: Movie,
+    compact: Boolean,
+    narrow: Boolean,
+    canPlay: Boolean,
+    playFocus: FocusRequester,
+    expandFocus: FocusRequester,
+    backFocus: FocusRequester,
+    onPlay: () -> Unit,
+    onExpand: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val metadata = listOf("主演" to movie.actor, "导演" to movie.director, "地区" to movie.area, "语言" to movie.language)
+    val clipped = remember(movie.name, movie.description, metadata) { mutableStateMapOf<String, Boolean>() }
+    val buttons: @Composable () -> Unit = {
+        SettingsActionButton("立即播放", onPlay, enabled = canPlay, modifier = Modifier.focusRequester(playFocus))
+        if (clipped.values.any { it }) {
+            SettingsActionButton("展开全文", onExpand, modifier = Modifier.focusRequester(expandFocus))
+        }
+        SettingsActionButton("返回", onBack, modifier = Modifier.focusRequester(backFocus))
+    }
+    Column {
+        Row(Modifier.fillMaxWidth()) {
+            PosterImage(
+                movie = movie,
+                modifier = Modifier.width(if (narrow) 86.dp else if (compact) 118.dp else 210.dp).aspectRatio(2f / 3f),
+            )
+            Spacer(Modifier.width(if (compact || narrow) 16.dp else 28.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = movie.name,
+                    style = if (narrow) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { clipped["title"] = it.hasVisualOverflow },
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    SmallMeta(movie.typeName)
+                    SmallMeta(movie.year)
+                    SmallMeta(movie.remarks)
+                }
+                Spacer(Modifier.height(if (compact) 10.dp else 18.dp))
+                metadata.forEach { (label, value) ->
+                    InfoLine(label, value, onOverflow = { clipped[label] = it })
+                }
+                Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
+                Text(
+                    text = movie.description.ifBlank { "暂无简介" },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = if (compact) 2 else 3,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { clipped["plot"] = it.hasVisualOverflow },
+                )
+            }
+            if (!narrow) {
+                Spacer(Modifier.width(12.dp))
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    buttons()
+                }
+            }
+        }
+        if (narrow) {
+            FlowRow(
+                Modifier.padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) { buttons() }
+        }
+    }
+}
+
+@Composable
+internal fun FullMovieDetails(movie: Movie, onDismiss: () -> Unit) {
+    val scroll = rememberScrollState()
+    val closeFocus = remember { FocusRequester() }
+    Dialog(onDismissRequest = onDismiss) {
+        LaunchedEffect(Unit) { closeFocus.requestPlayerControlFocus() }
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth().onPreviewKeyEvent { event ->
+                val direction = when (event.key) {
+                    Key.DirectionUp -> -1
+                    Key.DirectionDown -> 1
+                    else -> return@onPreviewKeyEvent false
+                }
+                if (event.type == KeyEventType.KeyDown) {
+                    scroll.dispatchRawDelta(direction * scroll.viewportSize * 0.65f)
+                }
+                true
+            },
+        ) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(scroll),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(movie.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(movie.description.ifBlank { "暂无简介" }, style = MaterialTheme.typography.bodyLarge)
+                    for ((label, value) in listOf(
+                        "主演" to movie.actor, "导演" to movie.director,
+                        "地区" to movie.area, "语言" to movie.language,
+                    )) {
+                        if (value.isNotBlank()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(label, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
+                                Text(value, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
+                SettingsActionButton("关闭", onDismiss, modifier = Modifier.align(Alignment.End).focusRequester(closeFocus))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PlaySourceTabs(
     movie: Movie,
     selectedIndex: Int,
     selectedEpisodeIndex: Int,
@@ -252,10 +345,7 @@ private fun PlaySourceTabs(
         healthSnapshot = playbackHealth,
         nowMs = nowMs,
     )?.sourceIndex
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), // 留出聚焦放大和边框的空间
-    ) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         itemsIndexed(sources) { index, source ->
             val statusLabel = playSourceStatusLabel(
                 movieId = movie.id,
@@ -276,78 +366,116 @@ private fun PlaySourceTabs(
 }
 
 @Composable
-private fun EpisodeGrid(
+internal fun EpisodeGrid(
     source: PlaySource?,
     selectedEpisodeIndex: Int,
     onEpisode: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    spacing: Dp = 12.dp,
+    pagePadding: Dp = 0.dp,
+    backdrop: (@Composable (Modifier) -> Unit)? = null,
+    restoreEpisodeOnEntry: Boolean? = null,
+    header: (@Composable () -> Unit)? = null,
 ) {
     val episodes = source?.episodes.orEmpty()
-    if (episodes.isEmpty()) {
+    if (episodes.isEmpty() && header == null) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("当前播放源暂无剧集", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
-    val safeSelectedEpisodeIndex = selectedEpisodeIndex.coerceIn(0, episodes.lastIndex)
+    val safeSelectedEpisodeIndex = selectedEpisodeIndex.coerceIn(0, episodes.lastIndex.coerceAtLeast(0))
     val gridState = rememberLazyGridState()
     val focusRequesters = remember(episodes.map { it.title }) {
         List(episodes.size) { FocusRequester() }
     }
 
-    LaunchedEffect(safeSelectedEpisodeIndex) {
+    val headerCount = if (header == null) 0 else 1
+    val focusIndexKey = if (restoreEpisodeOnEntry == null) safeSelectedEpisodeIndex else null
+    var restoredOnEntry by remember { mutableStateOf(false) }
+    LaunchedEffect(focusIndexKey, episodes.isNotEmpty()) {
+        if (episodes.isEmpty() || restoreEpisodeOnEntry == false ||
+            restoreEpisodeOnEntry == true && restoredOnEntry
+        ) return@LaunchedEffect
         withFrameNanos { }
-        if (gridState.layoutInfo.visibleItemsInfo.none { it.index == safeSelectedEpisodeIndex }) {
-            gridState.scrollToItem(safeSelectedEpisodeIndex)
+        if (restoreEpisodeOnEntry == null && header != null && safeSelectedEpisodeIndex == 0 &&
+            gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
+        ) return@LaunchedEffect
+        val gridIndex = safeSelectedEpisodeIndex + headerCount
+        if (gridState.layoutInfo.visibleItemsInfo.none { it.index == gridIndex }) {
+            gridState.scrollToItem(gridIndex)
         }
-        withFrameNanos { }
-        runCatching {
-            focusRequesters[safeSelectedEpisodeIndex].requestFocus()
+        if (restoreEpisodeOnEntry == true) {
+            focusRequesters[safeSelectedEpisodeIndex].requestPlayerControlFocus()
+            restoredOnEntry = true
+        } else {
+            withFrameNanos { }
+            runCatching { focusRequesters[safeSelectedEpisodeIndex].requestFocus() }
         }
     }
 
     val textStyle = MaterialTheme.typography.bodyLarge.copy(lineBreak = LineBreak.Heading)
     val textMeasurer = rememberTextMeasurer()
-    val spacing = 12.dp
     val density = LocalDensity.current
     val gapWidth = with(density) { spacing.roundToPx() }
     val horizontalPadding = with(density) { EpisodeButtonHorizontalPadding.roundToPx() } * 2
     val verticalPadding = with(density) { EpisodeButtonVerticalPadding.roundToPx() } * 2
     val baseWidth = TvLayout.EpisodeGridMinWidth
     val baseWidthPx = with(density) { baseWidth.roundToPx() }
+    val pagePaddingPx = with(density) { pagePadding.roundToPx() }
     val titles = remember(episodes) { episodes.map { it.title }.distinct() }
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val gridWidth = constraints.maxWidth
+        val gridWidth = (constraints.maxWidth - 2 * pagePaddingPx).coerceAtLeast(1)
         val (columnCount, textHeight) = remember(
             titles, textMeasurer, textStyle, gridWidth, baseWidthPx, gapWidth, horizontalPadding,
         ) {
             val unwrappedSizes = titles.map { title ->
                 textMeasurer.measure(title, style = textStyle, softWrap = false).size
             }
-            val widest = unwrappedSizes.maxOf { it.width } + horizontalPadding
+            val widest = (unwrappedSizes.maxOfOrNull { it.width } ?: 0) + horizontalPadding
             // Cap the requested width near two standard cells; longer titles can wrap.
             val desiredWidth = widest.coerceIn(baseWidthPx, baseWidthPx * 2 + gapWidth)
             val columns = ((gridWidth + gapWidth) / (desiredWidth + gapWidth)).coerceAtLeast(1)
             val cellWidth = (gridWidth - gapWidth * (columns - 1)) / columns
             val textWidth = (cellWidth - horizontalPadding).coerceAtLeast(1)
-            val tallest = unwrappedSizes.indices.maxOf { index ->
+            val tallest = unwrappedSizes.indices.maxOfOrNull { index ->
                 val unwrapped = unwrappedSizes[index]
                 if (unwrapped.width <= textWidth) unwrapped.height else {
                     textMeasurer.measure(titles[index], style = textStyle, constraints = Constraints(maxWidth = textWidth))
                         .size.height
                 }
             }
-            columns to tallest
+            columns to (tallest ?: 0)
         }
         val buttonHeight = with(density) { (textHeight + verticalPadding).toDp() }.coerceAtLeast(48.dp)
+        if (backdrop != null) {
+            backdrop(Modifier.matchParentSize().graphicsLayer {
+                val headerOffset = gridState.layoutInfo.visibleItemsInfo
+                    .firstOrNull { it.key == DetailGridHeaderKey }?.offset?.y
+                translationY = headerOffset?.toFloat() ?: 0f
+                alpha = if (headerOffset != null) 1f else 0f
+            })
+        }
         LazyVerticalGrid(
             columns = GridCells.Fixed(columnCount),
             state = gridState,
-            contentPadding = PaddingValues(bottom = 24.dp),
+            contentPadding = PaddingValues(start = pagePadding, end = pagePadding, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(spacing),
             verticalArrangement = Arrangement.spacedBy(spacing),
             modifier = Modifier.fillMaxSize(),
         ) {
+            if (header != null) {
+                item(key = DetailGridHeaderKey, span = { GridItemSpan(maxLineSpan) }) { header() }
+            }
+            if (episodes.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        "当前播放源暂无剧集",
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             itemsIndexed(
                 items = episodes,
                 key = { index, episode -> "$index-${episode.url}" },
@@ -356,6 +484,7 @@ private fun EpisodeGrid(
                     episode = episode,
                     height = buttonHeight,
                     textStyle = textStyle,
+                    selected = index == safeSelectedEpisodeIndex,
                     focusRequester = focusRequesters[index],
                     onClick = { onEpisode(index) },
                 )
@@ -365,175 +494,22 @@ private fun EpisodeGrid(
 }
 
 @Composable
-private fun DetailDescriptionCard(
-    description: String,
-    maxLines: Int,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(6.dp)
-    var focused by remember { mutableStateOf(false) }
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .onFocusChanged { focused = it.isFocused || it.hasFocus }
-            .border(if (focused) 2.dp else 0.dp, if (focused) TvColors.Accent else MaterialTheme.colorScheme.surface.copy(alpha = 0f), shape)
-            .clip(shape)
-            .clickable(onClick = onClick)
-            .focusable(),
-        shape = shape,
-        color = if (focused) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = if (focused) 10.dp else 0.dp, vertical = 4.dp)) {
-            Text(
-                text = description,
-                color = if (focused) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = maxLines,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (focused) {
-                Text(
-                    text = "按确认键查看完整简介",
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MovieDescriptionDialog(
-    movie: Movie,
-    onDismiss: () -> Unit,
-) {
-    val scrollState = rememberScrollState()
-    val scope = rememberCoroutineScope()
-    val closeFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { closeFocus.requestFocus() } }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("${movie.name} · 简介", maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .width(640.dp)
-                    .heightIn(max = 360.dp)
-                    .verticalScroll(scrollState)
-                    .onPreviewKeyEvent { event ->
-                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        when (event.nativeKeyEvent.keyCode) {
-                            AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
-                                scope.launch { scrollState.animateScrollTo((scrollState.value + 140).coerceAtMost(scrollState.maxValue)) }
-                                true
-                            }
-                            AndroidKeyEvent.KEYCODE_DPAD_UP -> {
-                                scope.launch { scrollState.animateScrollTo((scrollState.value - 140).coerceAtLeast(0)) }
-                                true
-                            }
-                            else -> false
-                        }
-                    },
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (movie.actor.isNotBlank()) InfoLine(label = "主演", value = movie.actor)
-                if (movie.director.isNotBlank()) InfoLine(label = "导演", value = movie.director)
-                val areaAndLang = listOf(movie.area, movie.language).filter { it.isNotBlank() }.joinToString(" · ")
-                if (areaAndLang.isNotBlank()) InfoLine(label = "地区/语言", value = areaAndLang)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = movie.description.ifBlank { "暂无简介" },
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            }
-        },
-        confirmButton = {
-            SettingsActionButton(
-                text = "关闭（上下键滚动）",
-                onClick = onDismiss,
-                modifier = Modifier
-                    .focusRequester(closeFocus)
-                    .onPreviewKeyEvent { event ->
-                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        when (event.nativeKeyEvent.keyCode) {
-                            AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
-                                scope.launch { scrollState.animateScrollTo((scrollState.value + 140).coerceAtMost(scrollState.maxValue)) }
-                                true
-                            }
-                            AndroidKeyEvent.KEYCODE_DPAD_UP -> {
-                                scope.launch { scrollState.animateScrollTo((scrollState.value - 140).coerceAtLeast(0)) }
-                                true
-                            }
-                            else -> false
-                        }
-                    },
-            )
-        },
-    )
-}
-
-@Composable
-private fun DetailActionButton(
-    text: String,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-) {
-    val shape = RoundedCornerShape(8.dp)
-    var focused by remember { mutableStateOf(false) }
-    val containerColor = when {
-        !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-        focused -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.surfaceVariant
-    }
-    val contentColor = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-        focused -> MaterialTheme.colorScheme.onPrimary
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-    Surface(
-        modifier = Modifier
-            .width(124.dp)
-            .tvFocusScale(shape = shape)
-            .onFocusChanged { focused = it.isFocused || it.hasFocus }
-            .border(if (focused) 3.dp else 1.dp, if (focused) TvColors.Accent else TvColors.Border, shape)
-            .clip(shape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .focusable(enabled = enabled),
-        shape = shape,
-        color = containerColor,
-        contentColor = contentColor,
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
-            )
-        }
-    }
-}
-
-@Composable
 private fun EpisodeButton(
     episode: PlayEpisode,
     height: Dp,
     textStyle: TextStyle,
+    selected: Boolean,
     focusRequester: FocusRequester,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(6.dp)
     var focused by remember { mutableStateOf(false) }
-    val containerColor = if (focused) {
+    val containerColor = if (selected || focused) {
         MaterialTheme.colorScheme.primaryContainer
     } else {
         MaterialTheme.colorScheme.surfaceVariant
     }
-    val contentColor = if (focused) {
+    val contentColor = if (selected || focused) {
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {
         MaterialTheme.colorScheme.onSurface
@@ -541,7 +517,6 @@ private fun EpisodeButton(
     Surface(
         modifier = Modifier
             .focusRequester(focusRequester)
-            .tvFocusScale(shape = shape)
             .onFocusChanged { focused = it.isFocused || it.hasFocus }
             .border(if (focused) 3.dp else 1.dp, if (focused) TvColors.Accent else TvColors.Border, shape)
             .clip(shape)

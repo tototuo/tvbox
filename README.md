@@ -4,7 +4,7 @@ TVBox 是一个面向 Android TV / 电视盒子的影视播放应用，使用 Ko
 
 > 自 v1.4.4 起，本项目所有版本的代码均由 AI Agent 全权编写。
 
-当前源码版本为 `1.4.8`（`versionCode=10408`）。已发布版本的变更见 [更新记录](CHANGELOG.md)。服务端部署方式见 [多平台直播服务部署说明](platform_live_server/DEPLOYMENT.md)。
+当前源码版本为 `1.5.2`（`versionCode=10502`）。已发布版本的变更见 [更新记录](CHANGELOG.md)。平台直播在 Android 设备上直连，无需部署服务端；参见[平台直播端侧直连接入说明](docs/TVBox-平台直播端侧直连接入说明.md)。
 
 > 请确保使用的影视与直播接口具备合法授权。本项目仅提供客户端能力，不内置或托管影视内容。
 
@@ -96,7 +96,7 @@ TVBox 是一个面向 Android TV / 电视盒子的影视播放应用，使用 Ko
 通过 ADB 覆盖安装可保留本机数据。
 
 ```powershell
-adb install -r TVBox-v1.4.8.apk
+adb install -r TVBox-v1.5.2.apk
 ```
 
 ## OTA 更新机制
@@ -128,19 +128,10 @@ AI 找片配置：
 - 点击“添加接口”后，电视弹出二维码；手机扫码填写接口名称和 MacCms 地址，确认后自动同步到电视。
 - MacCms 地址示例：`https://example.com/api.php/provide/vod`
 
-平台直播服务配置：
+平台直播配置：
 
-- 服务端运行在电脑或服务器上，TVBox 通过 `TVBOX_PLATFORM_LIVE_SERVICE_URL` 访问统一接口。
-- 本次 v1.3.3 Debug 构建使用的服务地址为 `http://20.205.10.127:8868`。
-- Windows PowerShell 临时构建配置：
-
-```powershell
-$env:TVBOX_PLATFORM_LIVE_SERVICE_URL="http://20.205.10.127:8868"
-.\gradlew.bat testDebugUnitTest assembleDebug --console=plain
-```
-
-- 该变量只在构建时注入 APK，不需要写入服务器代码；服务器 Cookie 只配置在服务器环境变量中。
-- 如果服务器地址变化，必须使用新地址重新构建 APK；不要填写 `localhost` 或 `127.0.0.1`。
+- v1.5.2 起，应用内置五个平台入口，由 Android 设备访问平台公开分类、房间和播放线路，不再要求 `TVBOX_PLATFORM_LIVE_SERVICE_URL` 或独立直播解析服务。`platform_live_server/` 仅供旧版本和开发测试参考。
+- 「电视」默认频道清单使用 Flexus 主源、Azure 备用，详见[默认电视频道清单维护](docs/flexus-电视频道清单维护.md)。
 
 运行测试：
 
@@ -215,10 +206,6 @@ app/src/main/java/com/tvbox/app
 ## 版本记录
 
 详细变更见 [CHANGELOG.md](CHANGELOG.md)。
-
-## 贡献者 / Contributors
-
-- [@cstcood](https://github.com/cstcood) 协助定位部分直播节目使用 MP2 音轨时有画面、没声音的问题，并在 [PR #11](https://github.com/ZxxXinI/tvbox/pull/11) 中补充了 MP2 和 AAC 离线播放测试及测试素材。
 
 ## 🔗 友情链接 / Friends
 

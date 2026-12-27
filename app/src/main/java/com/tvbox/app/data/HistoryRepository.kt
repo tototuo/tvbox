@@ -13,9 +13,8 @@ import kotlinx.serialization.json.Json
 interface HistoryRepository {
     suspend fun getHistory(): List<WatchHistoryItem>
     suspend fun saveProgress(item: WatchHistoryItem): List<WatchHistoryItem>
+    suspend fun deleteItem(item: WatchHistoryItem): List<WatchHistoryItem>
     suspend fun clearHistory(): List<WatchHistoryItem>
-    /** 删除单部影片的观看记录。 */
-    suspend fun deleteItem(apiLineId: String, movieId: Int): List<WatchHistoryItem>
 }
 
 class SharedHistoryRepository(context: Context) : HistoryRepository {
@@ -47,20 +46,22 @@ class SharedHistoryRepository(context: Context) : HistoryRepository {
         }
     }
 
+    override suspend fun deleteItem(item: WatchHistoryItem): List<WatchHistoryItem> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val updated = readHistory().filterNot {
+                it.apiLineId == item.apiLineId && it.movieId == item.movieId
+            }
+            check(prefs.edit().putString(KEY_ITEMS, json.encodeToString(updated)).commit()) {
+                "Unable to delete watch history"
+            }
+            updated
+        }
+    }
+
     override suspend fun clearHistory(): List<WatchHistoryItem> = withContext(Dispatchers.IO) {
         mutex.withLock {
             check(prefs.edit().remove(KEY_ITEMS).commit()) { "Unable to clear watch history" }
             emptyList()
-        }
-    }
-
-    override suspend fun deleteItem(apiLineId: String, movieId: Int): List<WatchHistoryItem> = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val updated = readHistory().filterNot { it.apiLineId == apiLineId && it.movieId == movieId }
-            check(prefs.edit().putString(KEY_ITEMS, json.encodeToString(updated)).commit()) {
-                "Unable to delete watch history item"
-            }
-            updated
         }
     }
 

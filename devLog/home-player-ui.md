@@ -1,5 +1,121 @@
 ﻿# Home / Player UI - 2026-06-30
 
+## 2026-12-26 11:55 - 详情页操作按钮统一焦点样式
+
+- DetailScreen.kt：默认/影院主题宽屏右上角的「立即播放」「展开全文」「返回」统一复用 SettingsActionButton，常态深色、聚焦时绿色，保留禁用、文字溢出判断、触屏布局与返回行为。
+- ImmersiveDetail.kt：沉浸主题详情页的播放/继续观看主按钮不再常亮，和其余两个操作共享同一焦点样式。全量单测和 Release 关键 Lint 通过，未做设备视觉复测。
+
+## 2026-12-26 11:18 - 历史页右上角按钮改为焦点高亮
+
+- `app/src/main/java/com/tvbox/app/ui/TvBoxApp.kt`：历史页标题栏的「清空历史」与「返回」复用 `SettingsActionButton`。未聚焦使用深色底，聚焦才以绿色区分；空历史禁用清空、清空二次确认及返回焦点维持原行为。
+- `:app:compileDebugKotlin` 通过；未安装、未打包、未发布。
+
+## 2026-12-26 11:05 - 搜索双标签与首页入口统一
+
+- `SearchWorkspace.kt`、`SearchScreen.kt`、`TvSearchLayout.kt`、`SearchIconButton.kt`：增加统一搜索页与「片名搜索 / AI 推荐」标签。保留 TV 的等宽首排、遥控器键盘、纯文字联想、海报结果、扫码和触屏输入；上键可回标签，标签确认/下键可进内容。
+- `MainActivity.kt`、`TvBoxApp.kt`、`DefaultHome.kt`、`ImmersiveHome.kt`、`components/Common.kt`：三种主题不再单独展示 AI 入口。首页遥控 2、3 保留直达，搜索内非文字编辑时可按数字切换；绿色数字遵循全局提示设置，其他快捷键不重排。
+- 两种模式单独保存输入、结果及列表/卡片状态，详情返回原标签并按现有焦点恢复机制定位。当前未进行真机交互验收，未生成 APK。
+
+## 2026-12-26 10:32 - 搜索工具栏图标与尺寸统一
+
+- `SearchIconButton.kt`、`TvSearchLayout.kt`：扫码及搜索改为二维码、放大镜图标；电视键盘首排五个按钮等宽、等高，图标居中对齐，保留遥控器原导航及绿色菜单键提示开关。图标保留无障碍文字标签。
+- `SearchScreen.kt`：触屏的关键词框两侧使用等尺寸图标按钮，返回放在标题栏；AI 推荐的扫码入口、片名联想和检索逻辑不变。
+- Debug/Release Kotlin 编译、238 项全量单测及 Release 关键 Lint 通过；未上设备做界面验证。
+
+## 2026-12-26 09:48 - 默认与影院主题详情页统一滚动
+
+- `DetailScreen.kt`：将简介和线路放到选集的同一个纵向懒加载网格，移除固定高度的简介滚动区与独立选集视口。宽屏保留原操作区，窄屏将播放、展开和返回放到下面。完整简介弹窗、线路横向滚动和沉浸主题行为保持不变。
+- 初次进入时聚焦顶部操作；从播放返回时恢复当前集，切换线路时不主动把焦点从标签拉走。当前仅检查编译、233 项单元测试和 `lintVitalRelease`，未进行遥控器或触屏真机验证。
+- 同版本号签名测试包 `app/build/outputs/tvbox-test-apks/TVBox-v1.5.1-unified-detail-scroll-test-release.apk`，5806736 字节，SHA-256 `6ebef5e83b1f9aecd59503dfd7cf262b87838f2677c21afc8a6f5595ca79b714`；已校验正式签名和 16 KB 对齐，未提交、未安装、未发布。
+
+## 2026-12-25 21:38 - 片名联想恢复纯文字候选
+
+- `SearchScreen.kt`、`TvSearchLayout.kt` 移除候选缩略图组件；`TitleSuggestionRepository.kt`、`TvBoxViewModel.kt` 恢复只处理片名的模型，不再解析或加载联想封面。搜索结果继续使用原有海报卡片。
+- 保留点击候选后回填并发起一次正式搜索。单测覆盖忽略封面/链接字段及点击即搜；同步更新片名联想接入文档。
+- 全量 234 项单元测试、关键 Lint、Release 构建、签名与 16 KB 对齐校验通过，未安装或发布。测试包 `app/build/outputs/tvbox-test-apks/TVBox-v1.5.0-text-only-suggestions-test-release.apk`（10500），5790352 字节，SHA-256 `0228b8804244b0134b9ef8f06c95abb305a343881ea744e6c2fb063f69462f43`。
+
+## 2026-12-25 21:26 - 片名联想增加封面与点击即搜
+
+- `TitleSuggestionRepository.kt`：在片名之外读取可选 `picture_url`，仅允许爱奇艺图片 CDN 的标准 HTTP(S) 地址并统一使用 HTTPS，不采纳播放链接。抽查真实候选确认有图和无图均存在，并验证一张电视剧封面可用 HTTPS 获取（HTTP 200，JPEG）。
+- `SearchScreen.kt`、`TvSearchLayout.kt`：电视与触屏候选均在片名左侧展示小封面，缺图时仍可正常使用候选。正式搜索结果的海报和逻辑不变。
+- `TvBoxViewModel.kt`：选择当前候选时回填并调用既有正式搜索，取消旧联想，不额外请求新一轮联想；被清除的候选不能重复提交。同步更新 `docs/爱奇艺片名联想接入说明.md`。
+- `TitleSuggestionRepositoryTest.kt`、`TvBoxBrowseRecoveryTest.kt`：覆盖封面域名校验、缺图回退、点击后只提交一次正式搜索。234 项单测通过，关键 Lint、签名及 16 KB 对齐校验通过。未安装或发布。
+- 测试包 `app/build/outputs/tvbox-test-apks/TVBox-v1.5.0-title-suggestion-covers-test-release.apk`（10500），5,790,352 字节，SHA-256 `26e28fdbc3aec8a7e6f1153e5fd57acd427a6c1091ccd2d322780b3bdd0c2e72`。
+
+## 2026-12-25 21:15 - 电视搜索双栏与遥控器键盘
+
+- `SearchScreen.kt`、`TvSearchLayout.kt`：电视模式宽屏增加左侧关键词、扫码输入、光标左移、光标右移、退格、搜索及 A–Z、0–9 键盘。绿色焦点与实际文字光标相互独立。右侧放置片名联想和搜索结果，跨栏可通过遥控器方向键进入和返回。片名联想选中后只回填并聚焦搜索；手机版及小窗口复用原触屏搜索。搜索、扫码提交与影视源逻辑不变。
+- `SearchTextEditing.kt`、`SearchTextEditingTest.kt`：为光标移动、插入和逐字符删除提供独立逻辑，覆盖中文、补充字符、输入首尾和选中范围。
+- 233 项单元测试、`lintVitalRelease`、Release 构建、签名和 16 KB 对齐校验通过；未安装到设备验证遥控器实机操作。
+- 本地签名测试包：`app/build/outputs/tvbox-test-apks/TVBox-v1.5.0-tv-search-keyboard-test-release.apk`（10500），5,790,352 字节，SHA-256 `78dd93168b68b8258f76b19412d91c1ae9ad1ba78f405a978748143bce0b92ee`。未发布。
+
+## 2026-12-25 17:59 - 影视源管理入口、扫码提示与长集名
+
+- `SettingsScreen.kt`、`VideoSourceManager.kt`、`TvBoxApp.kt`：移除设置分组中的独立添加项，在「管理自定义影视源」内提供「添加影视源」。复用原扫码表单，关闭二维码后返回源管理，新打开管理页时聚焦添加入口。
+- `PhoneSearchDialog.kt`：搜索及 AI 推荐共用的按钮和弹窗标题简化为「扫码输入」；菜单键角标读取与其他页面一致的快捷键提示开关，遥控器实际按键行为不变。
+- `PlayerSettingsSidebar.kt`、`PlaybackSettingsRow.kt`：播放设置首页把当前集名独立放在「选集」下面并可换行。在选集列表按当前字体和可用宽度决定跨列，短集名继续双列，长集名独占整行并换行；保持当前集定位，原有切集逻辑不变。
+- `:app:testDebugUnitTest` 通过，225 项单元测试通过。未做设备界面验收，未生成 APK。
+
+## 2026-12-25 17:37 - 搜索页片名联想
+
+- `TitleSuggestionRepository.kt`：接入爱奇艺在线搜索建议，仅发送当前编辑的词，不发送影视源配置、观看历史或账号信息。不跟随重定向，2 秒超时，限制响应大小，仅展示去重后的最多 5 条片名。不使用接口返回的链接、海报或播放信息。
+- `SearchScreen.kt`：按确认稿在影片名称框下方对齐显示横向候选；下键进入，上键回到搜索框，选择只回填并聚焦「搜索」。候选未返回时不占位，扫码及原有结果列表保持原行为。
+- `TvBoxViewModel.kt`：输入停顿 300 毫秒才发请求；输入变化、手动搜索、扫码、暂停页面或离开时取消旧联想。正式影视搜索、选源和播放逻辑不变。
+- 单元测试 225 项全部通过，新增防抖、旧请求取消、回填后不自动搜索、接口异常回退和返回值筛选覆盖。当前网络直连接口，输入 `A` 返回《爱情公寓》等，输入 `AGZZ` 首条为《阿甘正传》。未安装到设备验收。
+- 签名 Release、关键 Lint、证书比对和 16 KB 对齐通过。测试包：`app/build/outputs/tvbox-test-apks/TVBox-v1.5.0-title-suggestions-test-release.apk`（10500），5,757,584 字节，SHA-256 `ee6a1fdf254b175699ef495d1eec775a4bc22e4564f01b1d8ef50b0117e102b4`。
+
+## 2026-12-25 16:06 - 默认影视源开关与自定义源删除
+
+- `AppSettings.kt`、`AppSettingsRepository.kt` 保存默认影视源开关；旧安装缺省开启。`MovieRepository.kt` 统一输出启用的接口列表，关闭后首页、测速、搜索和续播不再调用默认影视接口。
+- `SettingsScreen.kt`、`VideoSourceManager.kt` 新增「使用默认影视源」和「管理自定义影视源」；删除需二次确认，默认聚焦取消，删除后定位到相邻条目或返回。保留现有扫码添加入口，电视直播源设置不变。
+- `TvBoxViewModel.kt`、`TvBoxApp.kt`、`ImmersiveHome.kt` 更新选源、首页状态及焦点相关的加载时机。关闭默认源时暂停同步并临时隐藏豆瓣热播，保留用户原偏好。删除当前源后选用剩余接口；无源时显示添加或开启提示，并保留观看历史。
+- 16:05 首轮回归发现过早提交搜索时可能被忽略。将请求改为等本地设置读完后再执行，避免误查被禁用的默认源，同时保留首次查询。
+- `:app:testDebugUnitTest`：221 项全部通过。新增仅使用自定义源的搜索与续播测试、删除当前和最后一个接口以及重启还原测试。未做设备 UI 验收。
+
+## 2026-12-22 18:15 - 影视浏览缓存与首页首屏落盘
+
+- `MovieRepository.kt` 延长已缓存的分类、片单、搜索结果和详情。成功记录写入时生成一次过期时间，读取时沿用该时间。空结果只在内存短留 5 分钟，测速实时请求，搜索主动重试重新请求各来源。详情资料超过原有 30 分钟的播放地址时效时先展示资料，再更新线路，继续观看仍查询当时可用的地址。
+- 新增 `HomePageCache.kt`，由 `MainActivity.kt` 注入。按来源 ID、接口地址和分区缓存首屏，最多保留 32 条记录。`Models.kt` 将卡片数据接入现有的序列化。落盘内容剥离播放线路；过期记录在后续写入时淘汰。
+- `HomeCatalog.kt`、`TvBoxViewModel.kt`、`ImmersiveHome.kt` 读取本机快照后显示内容，再请求当前数据源。请求失败时保留可用快照，源配置更新后使用新键隔离。首页未刷新完成时不从快照直接翻页。
+- `MovieRepositoryTest.kt`、`TvBoxBrowseRecoveryTest.kt` 验证随机期限、换源隔离、冷启动和刷新失败、详情重新请求线路。219 项单元测试通过。`emulator-5554` 使用隔离包和可暂停的请求验证沉浸与默认主题，均先显示上一版首屏，再换为网络新数据。结果保存在 `app/build/outputs/home-cache-qa/results.txt`。
+
+## 2026-12-22 17:26 - 沉浸主题轮播操作与详情首按钮
+
+- `ImmersiveHome.kt`、`ImmersiveThemeScreens.kt` 将静置间隔改为 10 秒。处理遥控器左右键时同步移动推荐卡焦点和背景，手动浏览或聚焦「查看详情」时停止轮播，离开操作后重新计时。
+- `ImmersiveDetail.kt` 有未看完的记录时以「继续观看」或「继续第 xx 集」作为主按钮，沿用历史续播及自动选线；无记录时显示「立即播放」。线路和选集继续作为独立的播放入口。
+- `emulator-5554` 隔离包验证静置轮播、左右选片和停在「查看详情」各 11 秒不切换、确认进入当前影片；详情页命中第 3 集清单和原 12 秒位置附近的 HLS 分片。215 项 Android 单测通过。
+- `app/build/outputs/immersive-next-design/` 保留量子源《我拿什么奉献给你》同一张 270×405 海报的两种背景布局，另附分类片单右上角入口和右侧筛选面板预览。这两项仍为设计稿。
+
+## 2026-12-22 10:26 - PR #16 观看记录删除操作整合
+
+- 将 PR #16 的菜单键、长按确认键、默认取消焦点和确认键松手保护复用于历史及默认、影院、沉浸主题的继续观看卡片。弹窗只显示影片名与删除确认问题；清空历史沿用同一确认样式。
+- `Common.kt`、`DefaultHome.kt`、`ImmersiveThemeScreens.kt` 统一按键处理和确认对话框；`TvBoxApp.kt`、`ImmersiveHome.kt`、`ReturnFocus.kt` 恢复取消后的原卡片、删除后的相邻卡片及空列表入口。`MainActivity.kt` 让沉浸主题继续观看卡片优先接收菜单键，其他区域仍可用菜单键展开导航。保留本地历史写入锁和已有历史标识。
+- 模拟器 emulator-5554 使用独立验收包及真实量子影视封面、示例进度，验证历史页长按、菜单键、取消和删除、删空后返回按钮焦点；默认、影院、沉浸首页删除后焦点落在下一条。沉浸首页推荐区菜单键仍展开导航。209 项单元测试通过。
+- PR #16 按用户要求精简文案后合并到 GitHub；Gitee main 同步相同树。现有仅本地提交的沉浸主题及继续观看整合随本地 main 合并提交保留。
+
+## 2026-12-20 19:22 - 沉浸主题首页更多入口与分类片单
+
+- `ImmersiveHome.kt`、`ImmersiveThemeScreens.kt` 根据当前源的分类生成剧集、电影、动漫和综艺预览，各区使用可聚焦的「更多」卡片。首页移除底部功能菜单，保留遥控器菜单键，触屏可长按首页大图打开菜单。
+- `ImmersiveCatalogScreen.kt`、`HomeCatalogFilterRows.kt` 为不同分区复用现有筛选组件。接近列表底部自动追加数据，失败时可重试，片单不显示页码。
+- `TvBoxViewModel.kt`、`TvBoxApp.kt` 接通分类页导航及独立加载状态。从首页带入选中的子分类，回到首页恢复「更多」焦点。从影片详情返回分类页保留筛选、滚动位置与海报焦点。筛选变化时取消旧请求，追加数据按来源及影片 ID 去重。
+- 在 `emulator-5554` 用量子真实片单确认电影、动漫和综艺入口，动作片连滚时观察到 54 个不同片名。验证从详情返回后确认键可重开同一影片，从分类页返回后确认键可重开原分类页。遥控器菜单键及长按首页大图均可打开功能菜单。截图和输出见 `app/build/outputs/immersive-catalog-qa/`。
+- 209 项单元测试、关键 Release Lint、证书及 16 KB 对齐通过。签名测试包为 `TVBox-v1.4.8-immersive-more-catalog-test-release.apk`，版本码 10408，大小 5,692,048 字节，SHA-256 `7fbc57beace2240048c5f7ba1494b2f5307aa18017bb5127736e2f2294ff05a1`。[主日志](README.md)
+
+## 2026-12-20 17:47 - 沉浸主题全屏背景和详情同页滚动
+
+- `ImmersiveThemeScreens.kt` 和 `ImmersiveHome.kt` 统一首屏和片单区的底色、筛选标签、继续观看卡片和焦点样式。根据用户最后的要求，首页和详情背景按屏幕比例等比裁切铺满整个窗口，使用深色渐变保持文字对比度。原图分辨率限制放大后的清晰度。
+- `ImmersiveDetail.kt` 和 `DetailScreen.kt` 将标题、简介、播放线路和全部集数放进同一个滚动网格。背景随网格头部移动，滑到最底部可完整看到最后一排。经典详情继续使用原有选集布局。
+- 在 `emulator-5554`（Android 9，1600×900）用独立验收包和量子线上接口验证。观察到首页五张真实电影卡自动轮换、遥控器可下移到深色剧集区。《我拿什么奉献给你》使用触摸滑动可完整看到第 1–42 集，遥控器方向键也可到最后一排，返回可回到首页剧集区。验收范围为页面显示与交互。截图与输出保存在 `app/build/outputs/immersive-real-data/`。
+- 209 项单元测试、关键 Release Lint、签名和 16 KB ZIP 对齐通过。签名包为 `app/build/outputs/tvbox-test-apks/TVBox-v1.4.8-immersive-fullscreen-test-release.apk`，版本为 1.4.8（10408），大小 5,675,664 字节，SHA-256 为 `6ac9eec97beabe70bbdbcf11f83cc53a69834828db3bb8adb2a0b2e75ac152a8`。[主日志](README.md)
+
+## 2026-12-20 17:12 - 沉浸主题首页与影视详情页
+
+- `AppSettings.kt`、`SettingsScreen.kt` 与 `TvBoxApp.kt` 增加「沉浸主题」及首页入口，沿用现有主题设置存储。
+- `ImmersiveHome.kt`、`ImmersiveThemeScreens.kt` 使用当前源的电影分类生成最多五张推荐卡，前台停留在首屏时每 5 秒换一部。点推荐卡打开对应片子的详情。继续观看仅显示集数和百分比，未知时长显示已观看时间。热门剧集和高清电影各自加载与切换分类，豆瓣热播关闭后剧集区读取当前影视源。
+- `MainActivity.kt` 与 `TvBoxViewModel.kt` 接通沉浸首页菜单键和数字快捷键。点击海报后按稳定标识恢复首页的滚动与焦点，功能菜单也可从列表底部打开。
+- `ImmersiveDetail.kt` 使用顶部约三分之二的大图与渐变。`DetailScreen.kt` 共享完整简介、播放线路与选集网格，保持线路补充、选集与现有播放入口。没有横版剧照时使用源提供的海报裁切。
+- 主工程 Debug 构建及 209 项单元测试通过。在 `emulator-5554`（Android 9）以独立包验证五张推荐卡、5 秒切换、详情跳转、遥控器下移及菜单键、继续观看百分比、两个片单的独立分类与数字 `6` 进入设置。测试使用受控数据，线上源和片源播放未纳入本次验证。临时接口已停止，独立包仍保留。 [主日志](README.md)
+
 ## 2026-12-13 11:55 - 35sp 播放时钟与全宽进度线
 
 - `PlaybackOverlays.kt` 将北京时间设为 35sp。进度条用矩形绘制，灰色轨道和绿色已播放部分在屏幕边缘齐平。
@@ -609,4 +725,133 @@
 
 - Master doc: `devLog/README.md`
 - Branch doc: `devLog/home-player-ui.md`
+## 2026-12-20 19:39 - 沉浸主题顶部浮层导航
 
+## File Changes
+
+- File path: `app/src/main/java/com/tvbox/app/ui/ImmersiveHome.kt`
+  - Reason: 沉浸主题首页缺少容易发现的功能导航，原功能菜单使用居中的弹窗。
+  - Purpose: 增加默认收起的顶部浮层导航、右上角触摸入口、焦点请求和返回后的内容焦点恢复。
+- File path: `app/src/main/java/com/tvbox/app/ui/ImmersiveThemeScreens.kt`
+  - Reason: 需要让遥控器从首页英雄区域进入顶部导航。
+  - Purpose: 在英雄区域监听遥控器上键并触发导航展开。
+- File path: `app/src/main/java/com/tvbox/app/MainActivity.kt`
+  - Reason: 菜单键需要控制顶部导航。
+  - Purpose: 在沉浸主题首页使用菜单键切换导航浮层。
+- File path: `app/src/main/java/com/tvbox/app/ui/TvBoxApp.kt`
+  - Reason: 顶部导航展开时不应显示首页二次退出提示。
+  - Purpose: 根据顶部导航状态隐藏或显示首页退出提示。
+- File path: `app/src/main/java/com/tvbox/app/ui/TvBoxViewModel.kt`
+  - Reason: 需要保存顶部导航的显示状态并让不同入口共用。
+  - Purpose: 将沉浸主题菜单状态重命名为导航状态，并提供统一更新方法。
+
+## Bug Record
+
+- Time: 2026-12-20 19:39
+- Symptoms: 沉浸主题首页没有常驻导航，原功能菜单弹窗覆盖内容。
+- Attempted fix: 使用顶部半透明浮层承载功能入口，避免改变轮播图和片单布局。
+- Temporary solution: 暂无。
+
+## Verification
+
+- 静态检查：已确认旧的 `immersiveHomeMenuVisible` 和 `ImmersiveHomeMenu` 引用已移除。
+- 构建验证：待执行。
+
+## Navigation
+
+- Master doc: `devLog/README.md`
+- Branch doc: `devLog/home-player-ui.md`
+## 2026-12-20 19:55 - 修正沉浸主题上键导航焦点
+
+## Bug Record
+
+- Time: 2026-12-20 19:55
+- Symptoms: 在真实数据首页从内容区按上键时，焦点可能先进入右上角菜单入口，顶部导航没有稳定展开。
+- Attempted fix: 移除英雄区域外层的上键拦截，仅在“查看详情”按钮上监听首次上键并展开导航。
+- Temporary solution: 暂无。
+
+## Verification
+
+- 修改后需要重新构建隔离验收包，并在 `emulator-5554` 上复测上键路径。
+## 2026-12-20 20:02 - 沉浸主题导航滚动自动收起
+
+## File Changes
+
+- File path: `app/src/main/java/com/tvbox/app/ui/ImmersiveHome.kt`
+  - Reason: 用户反馈向下滚动首页时顶部导航不会自动隐藏。
+  - Purpose: 监听 `LazyColumn` 的滚动位置，在内容开始向下滚动时收起顶部导航。
+
+## Bug Record
+
+- Time: 2026-12-20 20:02
+- Symptoms: 顶部导航展开后持续覆盖首页内容，向下滚动不会收起。
+- Attempted fix: 使用 `snapshotFlow` 观察首页列表位置变化，滚动位置增加时关闭导航浮层。
+- Temporary solution: 暂无。
+
+## Verification
+
+- 修改后重新执行隔离包构建并在 `emulator-5554` 上验证导航收起。
+## 2026-12-20 20:05 - 沉浸主题顶部导航验收完成
+
+## Verification
+
+- `:app:testDebugUnitTest`：209 项测试通过，失败 0，错误 0。
+- `:app:assembleRelease`：通过。
+- `:app:lintVitalRelease`：通过。
+- 签名证书 SHA-256：`7244ed4db1ee7488c98d1df3c80b2ccacf72e7983aca3f6341c6268ae1dd8b09`。
+- 隔离包：`com.tvbox.app.immersiveqa`，设备 `emulator-5554`。
+- 真实数据验证：菜单键展开、返回键关闭、向下滚动自动收起、右上角菜单入口保留。
+- Release 测试包：`app/build/outputs/tvbox-test-apks/TVBox-v1.4.8-immersive-top-navigation-test-release.apk`。
+## 2026-12-21 06:36 - 单条观看记录删除
+
+## File Changes
+
+- File path: `app/src/main/java/com/tvbox/app/data/HistoryRepository.kt`
+  - Reason: 支持删除指定观看记录。
+  - Purpose: 按 `apiLineId + movieId` 删除本机历史数据并持久化。
+- File path: `app/src/main/java/com/tvbox/app/ui/TvBoxViewModel.kt`
+  - Reason: 页面需要调用单条删除操作。
+  - Purpose: 增加删除入口并与播放进度保存共用历史写入锁。
+- File path: `app/src/main/java/com/tvbox/app/ui/components/Common.kt`
+  - Reason: 历史卡片和继续观看卡片需要统一处理遥控器长按确认键。
+  - Purpose: 增加长按识别、删除确认弹窗和历史卡片回调。
+- File path: `app/src/main/java/com/tvbox/app/ui/DefaultHome.kt`
+  - Reason: 默认主题的“继续观看”卡片需要支持单条删除。
+  - Purpose: 将长按删除回调传给历史卡片，普通影片卡片不启用该功能。
+- File path: `app/src/main/java/com/tvbox/app/ui/ImmersiveThemeScreens.kt`
+  - Reason: 沉浸主题的“继续观看”卡片需要支持单条删除。
+  - Purpose: 为沉浸主题历史卡片接入统一长按处理。
+- File path: `app/src/main/java/com/tvbox/app/ui/TvBoxApp.kt`
+  - Reason: 历史页和默认主题首页需要显示删除确认框并刷新列表。
+  - Purpose: 保存待删除记录并调用 ViewModel 删除入口。
+- File path: `app/src/main/java/com/tvbox/app/ui/ImmersiveHome.kt`
+  - Reason: 沉浸主题首页需要显示删除确认框并刷新列表。
+  - Purpose: 接入继续观看卡片的删除状态和确认操作。
+- File path: `app/src/test/java/com/tvbox/app/ui/TvBoxBrowseRecoveryTest.kt`
+  - Reason: 历史仓库接口增加了单条删除方法。
+  - Purpose: 更新测试替身以保持单元测试可运行。
+
+## Bug Record
+
+- Time: 2026-12-21 06:36
+- Symptoms: 观看记录只能全部清空，无法从单张卡片删除。
+- Attempted fix: 短按确认键保持播放行为，确认键长按触发删除确认框，确认后移除对应记录。
+- Temporary solution: 暂无。
+
+## Verification
+
+- 单元测试：209 项通过。
+- `emulator-5554`：历史页长按确认键弹出删除确认框，选择“删除”后卡片消失。
+- 继续观看卡片使用同一删除回调链路。
+## 2026-12-21 06:42 - 单条观看记录删除测试包
+
+## Verification
+
+- `:app:testDebugUnitTest`：209 项测试通过，失败 0，错误 0。
+- `:app:assembleRelease`：通过。
+- `:app:lintVitalRelease`：通过。
+- Release 测试包：`app/build/outputs/tvbox-test-apks/TVBox-v1.4.8-history-delete-test-release.apk`。
+- 版本：`1.4.8`，版本号 `10408`。
+- 签名证书 SHA-256：`7244ed4db1ee7488c98d1df3c80b2ccacf72e7983aca3f6341c6268ae1dd8b09`。
+- SHA-256：`1446ad1b8a3a93797f8b5f2e6918adb7946d57ca4a465a928a3302a85e9718a6`。
+- `emulator-5554`：历史卡片长按确认键弹出删除确认框，选择“删除”后记录消失。

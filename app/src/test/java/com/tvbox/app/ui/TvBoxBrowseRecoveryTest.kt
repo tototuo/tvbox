@@ -1,10 +1,12 @@
 ﻿package com.tvbox.app.ui
 
+import android.view.KeyEvent
 import com.tvbox.app.data.DefaultPlatformLiveRepository
 import com.tvbox.app.data.DoubanHotCategory
 import com.tvbox.app.data.DoubanHotRepository
 import com.tvbox.app.data.HistoryRepository
 import com.tvbox.app.data.DefaultLiveRepository
+import com.tvbox.app.data.CustomTvRefresh
 import com.tvbox.app.data.LiveLinePreferences
 import com.tvbox.app.data.LiveRepository
 import com.tvbox.app.data.LOCAL_TV_SOURCE_PATH_EXAMPLE
@@ -20,13 +22,19 @@ import com.tvbox.app.data.PlatformLiveCategoryTree
 import com.tvbox.app.data.PlatformLiveFavoritesRepository
 import com.tvbox.app.data.PlatformLiveRepository
 import com.tvbox.app.data.PlatformLiveRoomsPage
+import com.tvbox.app.data.TitleSuggestionRepository
 import com.tvbox.app.data.PhoneSearchMode
 import com.tvbox.app.domain.ApiLine
 import com.tvbox.app.domain.AppSettings
 import com.tvbox.app.domain.AiModelConfig
 import com.tvbox.app.domain.AiProviders
+import com.tvbox.app.domain.AiRecommendationItem
 import com.tvbox.app.domain.AiRecommendationResult
 import com.tvbox.app.domain.Category
+import com.tvbox.app.domain.CustomVideoApiLine
+import com.tvbox.app.domain.CustomAiConfig
+import com.tvbox.app.domain.DeviceMode
+import com.tvbox.app.domain.CustomTvSource
 import com.tvbox.app.domain.DoubanHotItem
 import com.tvbox.app.domain.HomeCatalogFacets
 import com.tvbox.app.domain.HomeCatalogFilters
@@ -48,6 +56,9 @@ import com.tvbox.app.domain.PlatformLiveSite
 import com.tvbox.app.domain.ResolvedPlatformLiveStream
 import com.tvbox.app.domain.TvTheme
 import com.tvbox.app.domain.WatchHistoryItem
+import com.tvbox.app.domain.introSkipSeconds
+import com.tvbox.app.domain.outroSkipSeconds
+import com.tvbox.app.domain.playbackSkipTitle
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
@@ -55,6 +66,7 @@ import java.net.URLEncoder
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -76,6 +88,260 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TvBoxBrowseRecoveryTest {
+    @Test
+    fun selectingTitleSuggestionFillsSearchBoxAndImmediatelySearchesOnce() = runBlocking {
+        val typed = mutableListOf<String>()
+        val searched = mutableListOf<String>()
+        val movies = Movies().apply {
+            search = { query, _ ->
+                searched += query
+                flowOf(MultiSourceSearchUpdate(listOf(movie()), 1, 1, 1))
+            }
+        }
+        withViewModel(movies = movies, titleSuggestions = TitleSuggestionRepository { query ->
+            typed += query
+            listOf("阿甘正传")
+        }) { vm ->
+            vm.openSearch()
+            vm.editSearchQuery("A")
+            vm.editSearchQuery("AGZZ")
+            vm.await { it.searchTitleSuggestions.isNotEmpty() }
+            assertEquals(listOf("AGZZ"), typed)
+            assertTrue(searched.isEmpty())
+            assertTrue(vm.selectSearchTitleSuggestion("阿甘正传"))
+            assertEquals("阿甘正传", vm.state.value.searchQuery)
+            assertTrue(vm.state.value.searchTitleSuggestions.isEmpty())
+            assertFalse(vm.selectSearchTitleSuggestion("阿甘正传"))
+            vm.await { it.searchResults.isNotEmpty() }
+            assertEquals(listOf("阿甘正传"), searched)
+            assertEquals(listOf("AGZZ"), typed)
+        }
+    }
+
+    @Test
+    fun staleOrFailedSuggestionsDoNotBreakNormalSearch() = runBlocking {
+        val firstStarted = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val movies = Movies().apply {
+            search = { _, _ -> flowOf(MultiSourceSearchUpdate(listOf(movie()), 1, 1, 1)) }
+        }
+        withViewModel(movies = movies, titleSuggestions = TitleSuggestionRepository { query ->
+            if (query == "A") {
+                firstStarted.complete(Unit)
+                try {
+                    awaitCancellation()
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    listOf("过期候选")
+                }
+            } else {
+                secondStarted.complete(Unit)
+                throw IOException("offline")
+            }
+        }) { vm ->
+            vm.openSearch()
+            vm.editSearchQuery("A")
+            withTimeout(2_000) { firstStarted.await() }
+            vm.editSearchQuery("AGZZ")
+            withTimeout(2_000) { secondStarted.await() }
+            assertTrue(vm.state.value.searchTitleSuggestions.isEmpty())
+            assertFalse(vm.selectSearchTitleSuggestion("过期候选"))
+            assertNull(vm.state.value.searchError)
+            vm.submitSearch()
+            vm.await { it.searchResults.isNotEmpty() }
+            assertEquals("AGZZ", vm.state.value.searchQuery)
+        }
+    }
+
+    @Test
+    fun phoneAddsVideoApiWithoutOpeningAScannerOrChangingTheCurrentHome() = runBlocking {
+        val settings = Settings(AppSettings(deviceMode = DeviceMode.Mobile, homeSourcePromptHandled = true, showDoubanHot = false))
+        withViewModel(settings = settings) { vm ->
+            vm.await { it.appSettingsLoaded && it.movies.isNotEmpty() && !it.homeLoading }
+            vm.selectParentCategory(category.id)
+            val before = vm.await { it.selectedParentCategoryId == category.id && it.movies.isNotEmpty() && !it.homeLoading }
+            assertTrue(vm.addVideoApiFromDevice("No page", "https://example.invalid/vod/") != null)
+            vm.openSettings()
+            assertTrue(vm.addVideoApiFromDevice("Malformed", "https://") != null)
+            assertTrue(vm.addVideoApiFromDevice(" ", "https://example.invalid/vod/") != null)
+            assertTrue(vm.state.value.appSettings.customVideoApiLines.isEmpty())
+            assertNull(vm.addVideoApiFromDevice(" Source 1 ", "https://example.invalid/vod/?ac=list"))
+            assertNull(vm.addVideoApiFromDevice("Updated source", "https://example.invalid/vod/"))
+            val source = vm.state.value.appSettings.customVideoApiLines.single()
+            assertEquals("Updated source", source.name)
+            assertEquals("https://example.invalid/vod/", source.baseUrl)
+            assertTrue(vm.state.value.apiLines.any { it.id == source.id })
+            assertEquals(before.appSettings.homeApiLineId, vm.state.value.preferredHomeApiLine?.id)
+            assertEquals(before.selectedApiLineId, vm.state.value.selectedApiLineId)
+            assertEquals(before.selectedParentCategoryId, vm.state.value.selectedParentCategoryId)
+            assertEquals(before.movies, vm.state.value.movies)
+            assertFalse(vm.state.value.videoApiConfigDialogVisible)
+            assertNull(vm.state.value.videoApiConfigServerUrl)
+            withTimeout(2_000L) {
+                while (settings.value.customVideoApiLines != listOf(source)) yield()
+            }
+            assertEquals(before.appSettings.homeApiLineId, settings.value.homeApiLineId)
+            vm.setCustomVideoSourceAsHome(source.id)
+            assertEquals(source.id, vm.state.value.preferredHomeApiLine?.id)
+            withTimeout(2_000L) { while (settings.value.homeApiLineId != source.id) yield() }
+        }
+    }
+
+    @Test
+    fun addingFirstCustomVideoSourceFillsAnEmptyHome() = runBlocking {
+        val settings = Settings(AppSettings(
+            deviceMode = DeviceMode.Mobile, homeSourcePromptHandled = true,
+            useDefaultVideoSources = false, showDoubanHot = false,
+        ))
+        withViewModel(settings = settings) { vm ->
+            vm.await { it.appSettingsLoaded && it.apiLines.isEmpty() }
+            vm.openSettings()
+            assertNull(vm.addVideoApiFromDevice("First", "https://first.invalid/vod/"))
+            val source = vm.state.value.appSettings.customVideoApiLines.single()
+            assertEquals(source.id, vm.state.value.selectedApiLineId)
+            assertEquals(source.id, vm.state.value.preferredHomeApiLine?.id)
+            assertFalse(vm.state.value.appSettings.useDefaultVideoSources)
+        }
+    }
+
+    @Test
+    fun addingACustomSourceDoesNotOverwriteAPreferredSourceWhileUsingAFallback() = runBlocking {
+        val settings = Settings(AppSettings(
+            deviceMode = DeviceMode.Mobile, homeSourcePromptHandled = true, showDoubanHot = false, homeApiLineId = "offline",
+        ))
+        withViewModel(settings = settings) { vm ->
+            val before = vm.await { it.appSettingsLoaded && it.movies.isNotEmpty() && !it.homeLoading }
+            assertEquals(apiLine.id, before.selectedApiLineId)
+            vm.openSettings()
+            assertNull(vm.addVideoApiFromDevice("Another", "https://example.invalid/vod/"))
+            assertEquals("offline", vm.state.value.appSettings.homeApiLineId)
+            assertEquals(before.selectedApiLineId, vm.state.value.selectedApiLineId)
+            assertEquals(before.movies, vm.state.value.movies)
+        }
+    }
+
+    @Test
+    fun phoneAiFormsValidateModelsAndOnlyReuseTheKeyForTheSameEndpoint() = runBlocking {
+        val provider = AiProviders.default
+        val custom = AiProviders.custom
+        val settings = Settings(AppSettings(deviceMode = DeviceMode.Mobile, homeSourcePromptHandled = true))
+        withViewModel(settings = settings) { vm ->
+            vm.await { it.appSettingsLoaded }
+            vm.openSettings()
+            assertTrue(vm.saveAiConfigurationFromDevice(provider.id, "", "fixture-model", "") != null)
+            assertNull(vm.saveAiConfigurationFromDevice(provider.id, "", "fixture-model", "fixture-key"))
+            assertNull(vm.saveAiConfigurationFromDevice(provider.id, "", "updated-model", ""))
+            assertEquals(AiModelConfig("updated-model", "fixture-key"), vm.state.value.appSettings.aiModelConfigs[provider.id])
+            vm.updateAiProvider(custom.id)
+            val api = "https://example.invalid/v1"
+            assertTrue(vm.saveAiConfigurationFromDevice(provider.id, "", "stale", "wrong") != null)
+            assertNull(vm.saveAiConfigurationFromDevice(custom.id, "$api/chat/completions/", "manual/model", "custom-key"))
+            assertNull(vm.saveAiConfigurationFromDevice(custom.id, "$api/models", "other/model", ""))
+            assertTrue(vm.saveAiConfigurationFromDevice(custom.id, "$api/other", "different/model", "") != null)
+            assertTrue(vm.loadCustomAiModelsFromDevice("$api/other", "").error?.contains("API Key") == true)
+            assertTrue(vm.loadCustomAiModelsFromDevice("file:///tmp/v1", "custom-key").error?.contains("HTTP") == true)
+            val saved = CustomAiConfig(api, "other/model", "custom-key")
+            assertEquals(saved, vm.state.value.appSettings.customAiConfig)
+            assertTrue(vm.state.value.aiConfigured)
+            assertFalse(vm.state.value.aiConfigDialogVisible)
+            assertNull(vm.state.value.aiConfigServerUrl)
+            withTimeout(2_000L) {
+                while (settings.value.customAiConfig != saved) yield()
+            }
+        }
+    }
+
+    @Test
+    fun televisionDoesNotUseThePhoneDirectConfigurationEntryPoints() = runBlocking {
+        withViewModel { vm ->
+            vm.await { it.appSettingsLoaded }
+            vm.openSettings()
+            assertTrue(vm.addVideoApiFromDevice("TV", "https://example.invalid/vod/") != null)
+            assertTrue(vm.saveAiConfigurationFromDevice(AiProviders.default.id, "", "model", "fixture-key") != null)
+            assertTrue(vm.state.value.appSettings.customVideoApiLines.isEmpty())
+            assertTrue(vm.state.value.appSettings.aiModelConfigs.isEmpty())
+        }
+    }
+
+    @Test
+    fun managingVideoSourcesReselectsHomeAndDoesNotRestoreDisabledDefaultsOnRestart() = runBlocking {
+        val one = CustomVideoApiLine("custom_one", "Custom 1", "https://one.invalid/")
+        val two = CustomVideoApiLine("custom_two", "Custom 2", "https://two.invalid/")
+        val settings = Settings(AppSettings(
+            homeApiLineId = apiLine.id,
+            customVideoApiLines = listOf(one, two),
+            showDoubanHot = false,
+            homeSourcePromptHandled = true,
+        ))
+        withViewModel(movies = Movies(), settings = settings) { vm ->
+            vm.await { it.appSettingsLoaded }
+            vm.setDefaultVideoSources(false)
+            assertEquals(listOf(one.toApiLine(), two.toApiLine()), vm.state.value.apiLines)
+            assertEquals(one.id, vm.state.value.preferredHomeApiLine?.id)
+            vm.removeCustomVideoSource(one.id)
+            assertEquals(two.id, vm.state.value.preferredHomeApiLine?.id)
+            vm.removeCustomVideoSource(two.id)
+            val empty = vm.await { it.apiLines.isEmpty() && it.homeError?.contains("没有启用的影视源") == true }
+            assertTrue(empty.movies.isEmpty())
+            vm.openHomeSourcePicker()
+            assertNull(vm.state.value.homeSourcePicker)
+            vm.openSearch()
+            vm.updateSearchQuery("影片")
+            vm.submitSearch()
+            val search = vm.await { it.searchError != null }
+            assertFalse(search.searchLoading)
+            assertEquals(empty.homeError, search.searchError)
+            withTimeout(2_000) {
+                while (settings.value.customVideoApiLines.isNotEmpty() || settings.value.useDefaultVideoSources) yield()
+            }
+        }
+        withViewModel(movies = Movies(), settings = settings) { vm ->
+            val restarted = vm.await { it.appSettingsLoaded && it.homeError != null }
+            assertTrue(restarted.apiLines.isEmpty())
+            assertFalse(restarted.appSettings.useDefaultVideoSources)
+            vm.setDefaultVideoSources(true)
+            assertEquals(apiLine.id, vm.state.value.preferredHomeApiLine?.id)
+            assertEquals(listOf(apiLine), vm.state.value.apiLines)
+        }
+    }
+
+    @Test
+    fun coldHomeShowsSavedFirstPageAndKeepsItWhenRefreshFails() = runBlocking {
+        val cached = PagedMovies(1, 3, 20, apiLine, listOf(category), listOf(movie(10)))
+        val firstRefreshStarted = CompletableDeferred<Unit>()
+        val failRefresh = CompletableDeferred<Unit>()
+        val freshPage = CompletableDeferred<PagedMovies>()
+        val repository = Movies().apply {
+            cachedHomePage = cached
+            catalog = {
+                if (!firstRefreshStarted.isCompleted) {
+                    firstRefreshStarted.complete(Unit)
+                    failRefresh.await()
+                    throw IOException("Source temporarily unavailable")
+                }
+                freshPage.await()
+            }
+        }
+
+        withViewModel(movies = repository, settings = Settings(AppSettings(
+            homeSourcePromptHandled = true, showDoubanHot = false,
+        ))) { vm ->
+            withTimeout(2_000L) { firstRefreshStarted.await() }
+            val shown = vm.await { !it.homeLoading && it.movies == cached.movies }
+            assertFalse(shown.canLoadMore)
+
+            failRefresh.complete(Unit)
+            val fallback = vm.await { it.homeNotice?.contains("上次加载") == true }
+            assertEquals(cached.movies, fallback.movies)
+            assertNull(fallback.homeError)
+
+            vm.refreshHome(forceRefresh = true)
+            freshPage.complete(cached.copy(movies = listOf(movie(11))))
+            val refreshed = vm.await { it.movies.singleOrNull()?.id == 11 }
+            assertNull(refreshed.homeNotice)
+            assertTrue(refreshed.canLoadMore)
+        }
+    }
+
     @Test
     fun liveChannelStartsFromItsLastStableLineAfterSwitchingAndReloading() = runBlocking {
         val news = LiveChannel(1, "Local", "News", (1..4).map { LiveChannelLine("Line $it", "https://test.invalid/$it") })
@@ -174,6 +440,86 @@ class TvBoxBrowseRecoveryTest {
             vm.refreshLive()
             val recovered = vm.await { !it.liveLoading && it.liveSourceId == null }
             assertEquals(listOf(shared), recovered.liveChannels)
+        }
+    }
+
+    @Test
+    fun scheduledTvRefreshKeepsPlayingChannelEvenIfTheSubscriptionRemovesIt() = runBlocking {
+        val online = CustomTvSource("online", "订阅", "https://example.test/list", setOf("新闻"), 1)
+        val current = LiveChannel(1, "新闻", "当前台", listOf(LiveChannelLine("线路1", "https://example.test/old")))
+        val next = current.copy(name = "新频道", lines = listOf(LiveChannelLine("线路1", "https://example.test/new")))
+        val before = LiveChannelSource(online.id, online.name, listOf(current))
+        val after = before.copy(channels = listOf(next))
+        val refreshStarted = CompletableDeferred<Unit>()
+        val due = CompletableDeferred<Unit>()
+        val secondCheck = CompletableDeferred<Unit>()
+        val live = object : LiveRepository {
+            var checks = 0
+            override suspend fun getSubscription(url: String) = emptyList<LiveChannel>()
+            override suspend fun getCatalog(settings: TvSourceSettings) = LiveChannelCatalog(listOf(before))
+            override suspend fun refreshCustomSubscriptions(sources: List<CustomTvSource>): CustomTvRefresh {
+                assertEquals(listOf(online), sources)
+                if (++checks == 1) {
+                    refreshStarted.complete(Unit)
+                    due.await()
+                } else secondCheck.complete(Unit)
+                return CustomTvRefresh(listOf(after), if (checks == 1) 10 else 21_600_000L)
+            }
+        }
+        val settings = Settings(AppSettings(homeSourcePromptHandled = true, tvSources = TvSourceSettings(false, listOf(online))))
+        withViewModel(live = live, settings = settings) { vm ->
+            vm.await { it.appSettingsLoaded }
+            vm.openLive()
+            val playing = vm.await { !it.liveLoading && it.livePlayingChannel != null }
+            assertEquals(current, playing.livePlayingChannel)
+            assertFalse(refreshStarted.isCompleted)
+            vm.setTvSubscriptionRefreshForeground(true)
+            withTimeout(2_000) { refreshStarted.await() }
+            due.complete(Unit)
+            val updated = vm.await { it.liveChannels == listOf(next) }
+            assertEquals(current, updated.livePlayingChannel)
+            assertEquals(playing.liveSelectionId, updated.liveSelectionId)
+            assertFalse(updated.liveLoading)
+            vm.playNextLiveChannel()
+            assertEquals(next, vm.state.value.livePlayingChannel)
+            withTimeout(2_000) { secondCheck.await() }
+            vm.setTvSubscriptionRefreshForeground(false)
+        }
+    }
+
+    @Test
+    fun backgroundingCancelsSubscriptionRefreshAndResumeChecksAgain() = runBlocking {
+        val online = CustomTvSource("online", "订阅", "https://example.test/list", setOf("新闻"), 1)
+        val firstStarted = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val resumed = CompletableDeferred<Unit>()
+        val live = object : LiveRepository {
+            var checks = 0
+            override suspend fun getSubscription(url: String) = emptyList<LiveChannel>()
+            override suspend fun getCatalog(settings: TvSourceSettings) = LiveChannelCatalog()
+            override suspend fun refreshCustomSubscriptions(sources: List<CustomTvSource>): CustomTvRefresh? {
+                if (++checks == 1) {
+                    firstStarted.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        cancelled.complete(Unit)
+                    }
+                }
+                resumed.complete(Unit)
+                return null
+            }
+        }
+        val settings = Settings(AppSettings(homeSourcePromptHandled = true, tvSources = TvSourceSettings(false, listOf(online))))
+        withViewModel(live = live, settings = settings) { vm ->
+            vm.await { it.appSettingsLoaded }
+            vm.setTvSubscriptionRefreshForeground(true)
+            withTimeout(2_000) { firstStarted.await() }
+            vm.setTvSubscriptionRefreshForeground(false)
+            withTimeout(2_000) { cancelled.await() }
+            assertFalse(resumed.isCompleted)
+            vm.setTvSubscriptionRefreshForeground(true)
+            withTimeout(2_000) { resumed.await() }
         }
     }
 
@@ -349,6 +695,105 @@ class TvBoxBrowseRecoveryTest {
             vm.submitAiRecommendation("悬疑电影")
             vm.await { it.aiTitle == "测试结果" }
         }
+    }
+
+    @Test
+    fun sharedSearchKeepsBothQueriesAndResultsAndReturnsToAiFromDetails() = runBlocking {
+        val modelCalls = mutableListOf<String>()
+        val matchedMovie = movie()
+        val item = AiRecommendationItem(matchedMovie.name, "", "", "", "Test reason", "", matchedMovie.name)
+        val provider = AiProviders.default
+        val settings = Settings(AppSettings(
+            homeSourcePromptHandled = true,
+            aiModelConfigs = mapOf(provider.id to AiModelConfig("chosen-model", "fixture-key")),
+        ))
+        val ai = object : AiRecommendationRepository {
+            override suspend fun getRecommendations(query: String, userConfig: AiRequestConfig): AiRecommendationResult {
+                modelCalls += query
+                return AiRecommendationResult("Test AI", listOf(item))
+            }
+        }
+        val movies = Movies().apply {
+            search = { _, _ -> flowOf(MultiSourceSearchUpdate(listOf(matchedMovie), 1, 1, 1)) }
+            detail = { _, _ -> flowOf(MovieDetailUpdate(matchedMovie, 1, 1)) }
+        }
+        withViewModel(movies = movies, ai = ai, settings = settings) { vm ->
+            vm.await { it.appSettingsLoaded }
+            vm.openSearchMode(SearchMode.Title)
+            vm.editSearchQuery("Show 7")
+            vm.submitSearch()
+            vm.await { it.searchResults.isNotEmpty() && !it.searchLoading }
+            assertTrue(modelCalls.isEmpty())
+
+            vm.openSearchMode(SearchMode.Ai)
+            assertEquals(PhoneSearchMode.AiRecommend, vm.state.value.phoneSearchMode)
+            vm.submitAiRecommendation("Fast mystery")
+            vm.await { it.aiResults.isNotEmpty() && !it.aiLoading }
+            vm.openSearchMode(SearchMode.Title)
+            assertEquals(PhoneSearchMode.Search, vm.state.value.phoneSearchMode)
+            assertEquals("Show 7", vm.state.value.searchQuery)
+            assertEquals(listOf(matchedMovie), vm.state.value.searchResults)
+            vm.openSearchMode(SearchMode.Ai)
+            assertEquals("Fast mystery", vm.state.value.aiQuery)
+            assertEquals(item, vm.state.value.aiResults.single().recommendation)
+            assertEquals(listOf("Fast mystery"), modelCalls)
+
+            vm.openAiRecommendation(item)
+            val detail = vm.await { it.screen == TvScreen.Detail && it.detailMovie != null }
+            assertEquals(TvScreen.AiRecommend, detail.detailReturnScreen)
+            assertTrue(vm.goBack())
+            assertEquals(SearchMode.Ai, vm.state.value.screen.searchMode)
+            assertEquals(item, vm.state.value.aiResults.single().recommendation)
+        }
+    }
+
+    @Test
+    fun changingSearchTabsClosesQrAndLateAiLookupCannotOpenDetails() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val allowLookupToFinish = CompletableDeferred<Unit>()
+        val lookupFinished = CompletableDeferred<Unit>()
+        val movies = Movies().apply {
+            keywordLookup = { page ->
+                started.complete(Unit)
+                withContext(NonCancellable) {
+                    allowLookupToFinish.await()
+                    lookupFinished.complete(Unit)
+                    catalog(page)
+                }
+            }
+        }
+        withViewModel(movies = movies) { vm ->
+            vm.await { it.appSettingsLoaded }
+            vm.openSearchMode(SearchMode.Title)
+            vm.openPhoneSearchDialog()
+            vm.await { it.phoneSearchUrl != null }
+            vm.openSearchMode(SearchMode.Ai)
+            assertNull(vm.state.value.phoneSearchSessionMode)
+            assertNull(vm.state.value.phoneSearchUrl)
+
+            vm.openAiRecommendation(AiRecommendationItem("Show 7", "", "", "", "", "", "Show 7"))
+            try {
+                withTimeout(2_000) { started.await() }
+                vm.openSearchMode(SearchMode.Title)
+            } finally {
+                allowLookupToFinish.complete(Unit)
+            }
+            withTimeout(2_000) { lookupFinished.await() }
+            yield()
+            assertEquals(TvScreen.Search, vm.state.value.screen)
+            assertNull(vm.state.value.aiResolvingKeyword)
+            assertNull(vm.state.value.detailMovie)
+        }
+    }
+
+    @Test
+    fun remoteNumberKeysReachSearchTabsWithoutReassigningOtherShortcuts() {
+        assertEquals(SearchMode.Title, searchModeForKey(KeyEvent.KEYCODE_2))
+        assertEquals(SearchMode.Title, searchModeForKey(KeyEvent.KEYCODE_NUMPAD_2))
+        assertEquals(SearchMode.Ai, searchModeForKey(KeyEvent.KEYCODE_3))
+        assertEquals(SearchMode.Ai, searchModeForKey(KeyEvent.KEYCODE_NUMPAD_3))
+        assertNull(searchModeForKey(KeyEvent.KEYCODE_4))
+        assertNull(TvScreen.Home.searchMode)
     }
 
     @Test
@@ -822,6 +1267,37 @@ class TvBoxBrowseRecoveryTest {
     }
 
     @Test
+    fun autoSwitchKeepsTheShowsSkipSettingsAndMapsTheSameEpisode() = runBlocking {
+        val primary = playlist(apiLine.id)
+        val backup = playlist("backup").copy(episodes = playlist("backup").episodes.reversed(), movieId = 42)
+        val show = movie(sources = listOf(primary, backup)).copy(year = "2024")
+        val repository = Movies().apply { detail = { _, _ -> flow { emit(MovieDetailUpdate(show, 2, 2)) } } }
+        val stored = Settings(
+            AppSettings(homeSourcePromptHandled = true, playbackAgentAutoSwitchEnabled = true),
+        )
+        withViewModel(movies = repository, settings = stored) { vm ->
+            vm.await { it.appSettingsLoaded }
+            vm.openDetail(show.id, show.apiLineId)
+            vm.await { it.detailMovie != null }
+            vm.openPlayer(0, 1)
+            vm.updateMovieIntroSkipSeconds(30)
+            vm.updateMovieOutroSkipSeconds(45)
+            vm.consumeIntroStartRequest(vm.state.value.currentPlaybackKey())
+
+            val decision = vm.switchToNextPlayableSource(setOf(0), 3_000L, true)
+            assertTrue(decision.switched)
+            val playing = vm.state.value
+            assertEquals(1, playing.playerSourceIndex)
+            assertEquals(4, playing.playerEpisodeIndex)
+            assertEquals(3_000L, playing.playerStartPositionMs)
+            assertFalse(playing.playerCanSkipIntro)
+            val openedFromBackup = show.copy(id = 42, apiLineId = "backup").playbackSkipTitle()
+            assertEquals(30, playing.appSettings.introSkipSeconds(openedFromBackup))
+            assertEquals(45, playing.appSettings.outroSkipSeconds(openedFromBackup))
+        }
+    }
+
+    @Test
     fun resumeWaitsForLateSourcesAndPreservesPositionAndHistoryIdentityWhilePaused() = runBlocking {
         val releaseBackup = CompletableDeferred<Unit>()
         val backup = playlist("backup").copy(episodes = playlist("backup").episodes.reversed(), movieId = 42)
@@ -987,6 +1463,7 @@ class TvBoxBrowseRecoveryTest {
         liveLinePreferences: LiveLinePreferences = LiveLinePreferences.inMemory(),
         settings: Settings = Settings(AppSettings(homeSourcePromptHandled = true)),
         ai: AiRecommendationRepository = DefaultAiRecommendationRepository(),
+        titleSuggestions: TitleSuggestionRepository = TitleSuggestionRepository { emptyList() },
         localTvFileReader: suspend (String) -> Pair<String, List<LiveChannel>> = { error("Unused test reader") },
         test: suspend (TvBoxViewModel) -> Unit,
     ) {
@@ -1003,7 +1480,7 @@ class TvBoxBrowseRecoveryTest {
                 historyRepository = object : HistoryRepository {
                     override suspend fun getHistory() = listOf(history)
                     override suspend fun saveProgress(item: WatchHistoryItem) = listOf(item)
-                    override suspend fun deleteItem(apiLineId: String, movieId: Int) = emptyList<WatchHistoryItem>()
+                    override suspend fun deleteItem(item: WatchHistoryItem) = emptyList<WatchHistoryItem>()
                     override suspend fun clearHistory() = emptyList<WatchHistoryItem>()
                 },
                 platformLiveFavoritesRepository = object : PlatformLiveFavoritesRepository {
@@ -1014,6 +1491,7 @@ class TvBoxBrowseRecoveryTest {
                 platformLiveServiceUrl = "https://test.invalid/",
                 localTvFileReader = localTvFileReader,
                 phoneSearchHostProvider = { "127.0.0.1" },
+                titleSuggestionRepository = titleSuggestions,
                 scope = scope,
             )
             test(vm)
@@ -1060,19 +1538,33 @@ class TvBoxBrowseRecoveryTest {
         }
     }
 
-    private class Movies(override val apiLines: List<ApiLine> = listOf(apiLine)) : MovieRepository {
+    private class Movies(private val defaultLines: List<ApiLine> = listOf(apiLine)) : MovieRepository {
+        private var defaultsEnabled = true
+        private var customLines = emptyList<ApiLine>()
+        override val apiLines: List<ApiLine>
+            get() = (if (defaultsEnabled) defaultLines else emptyList()) + customLines
         var catalog: suspend (Int) -> PagedMovies =
             { page -> PagedMovies(page, 1, 1, apiLine, listOf(category), listOf(movie())) }
         var filteredCatalog: (suspend (Int, List<Int>, HomeCatalogFilters) -> PagedMovies)? = null
+        var cachedHomePage: PagedMovies? = null
         var probe: suspend (String) -> PagedMovies = { catalog(1) }
         var resumeCandidates: ((WatchHistoryItem) -> Flow<Movie>)? = null
         var detail: (String, Int) -> Flow<MovieDetailUpdate> = { _, _ -> emptyFlow() }
         var resume: suspend (String, Int) -> Movie? = { _, _ -> null }
         var search: (String, Boolean) -> Flow<MultiSourceSearchUpdate> = { _, _ -> emptyFlow() }
+        var keywordLookup: (suspend (Int) -> PagedMovies)? = null
 
-        override fun updateCustomApiLines(customApiLines: List<ApiLine>) = Unit
+        override fun updateCustomApiLines(customApiLines: List<ApiLine>) {
+            customLines = customApiLines
+        }
+        override fun setDefaultApiLinesEnabled(enabled: Boolean) {
+            defaultsEnabled = enabled
+        }
         override suspend fun getCategories(apiLineId: String) = listOf(category)
-        override suspend fun getMovies(apiLineId: String, page: Int, typeId: Int?, keyword: String?) = catalog(page)
+        override suspend fun getCachedHomePage(apiLineId: String, previewTypeIds: List<Int>?) =
+            cachedHomePage?.takeIf { it.apiLine.id == apiLineId && previewTypeIds == null }
+        override suspend fun getMovies(apiLineId: String, page: Int, typeId: Int?, keyword: String?) =
+            if (!keyword.isNullOrBlank()) keywordLookup?.invoke(page) ?: catalog(page) else catalog(page)
         override suspend fun getMoviesByTypeIds(
             apiLineId: String,
             page: Int,

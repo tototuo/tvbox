@@ -165,8 +165,7 @@ class HuyaResolver:
         stream_root = data.get("stream") if isinstance(data.get("stream"), dict) else {}
         raw_lines = stream_root.get("baseSteamInfoList") if isinstance(stream_root.get("baseSteamInfoList"), list) else []
         uid = positive_int(live_data.get("uid")) or random.randint(12340000, 12349999)
-        bit_rate = positive_int(live_data.get("bitRate"))
-        quality = f"蓝光{bit_rate // 1000}M" if bit_rate >= 4000 else "原画"
+        quality = self._mp_quality(live_data)
         candidates: list[LiveStreamCandidate] = []
         for line in raw_lines:
             if not isinstance(line, dict):
@@ -205,6 +204,25 @@ class HuyaResolver:
         if not isinstance(data, dict):
             raise PlatformResolverError("虎牙 mp 接口未返回有效房间信息")
         return data
+
+    @staticmethod
+    @staticmethod
+    def _mp_quality(live_data: dict) -> str:
+        raw_rates = live_data.get("bitRateInfo")
+        if isinstance(raw_rates, str):
+            try:
+                raw_rates = json.loads(raw_rates)
+            except json.JSONDecodeError:
+                raw_rates = []
+        if isinstance(raw_rates, list):
+            for item in raw_rates:
+                if not isinstance(item, dict):
+                    continue
+                name = text(item.get("sDisplayName"))
+                if name and "HDR" not in name.upper():
+                    return name
+        bit_rate = positive_int(live_data.get("bitRate"))
+        return f"蓝光{bit_rate // 1000}M" if bit_rate >= 4000 else "原画"
 
     @staticmethod
     def _build_mp_anti_code(stream: str, anti_code: str, uid: int) -> str:
