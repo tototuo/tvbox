@@ -64,7 +64,7 @@ class DefaultLiveDanmakuClient(
         DouyuDanmakuClient(),
         BilibiliDanmakuClient(bilibiliSession),
         HuyaDanmakuClient(),
-        SseBridgeDanmakuClient(serviceUrl, supportedSites = setOf("xhs")),
+        SseBridgeDanmakuClient(serviceUrl, supportedSites = setOf("xhs", "douyin")),
     )
 
     override fun supports(site: String): Boolean = clients.any { it.supports(site) }

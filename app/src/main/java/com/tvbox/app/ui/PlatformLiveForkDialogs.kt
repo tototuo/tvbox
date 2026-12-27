@@ -146,4 +146,4 @@ internal fun bilibiliLoginStatusLine(login: BilibiliLoginStatus?, error: String?
 }
 
 internal fun supportsLiveDanmaku(site: String): Boolean =
-    site.lowercase() in setOf("douyu", "bilibili", "huya", "xhs")
+    site.lowercase() in setOf("douyu", "bilibili", "huya", "xhs", "douyin")

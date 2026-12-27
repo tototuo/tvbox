@@ -10,6 +10,9 @@ import json
 import re
 import secrets
 import string
+import time
+from collections import deque
+from typing import Callable
 from urllib.parse import quote, urlencode, urlparse
 
 import requests
@@ -630,3 +633,163 @@ class DouyinResolver:
     @staticmethod
     def _dedupe_categories(items: list[LiveCategory]) -> list[LiveCategory]:
         return list({item.id: item for item in items}.values())
+
+    def stream_danmaku(self, room_input: str, emit: Callable[[str, str], bool]) -> None:
+        """轮询抖音 webcast/im/fetch（带 a_bogus 签名 + Protobuf 解码）推送实时聊天弹幕。"""
+        web_rid = self._parse_room_id(room_input)
+        data = self._get_room_data_by_api(web_rid)
+        room, user = self._room_and_user(data)
+        room_id = text(room.get("id_str") or room.get("id"))
+        if not room_id:
+            raise PlatformResolverError("抖音弹幕初始化失败：未获取到房间 ID")
+        user_uid = text((user or {}).get("id_str")) or "7319483754668557238"
+        referer = f"https://live.douyin.com/{web_rid}"
+        cursor = ""
+        internal_ext = ""
+        seen: deque[str] = deque(maxlen=400)
+        seen_set: set[str] = set()
+        consecutive_errors = 0
+
+        while True:
+            params = {
+                "aid": "6383",
+                "app_name": "douyin_web",
+                "live_id": "1",
+                "device_platform": "web",
+                "language": "zh-CN",
+                "browser_language": "zh-CN",
+                "browser_platform": "Win32",
+                "browser_name": "Chrome",
+                "browser_version": "126.0.0.0",
+                "room_id": room_id,
+                "user_unique_id": user_uid,
+                "cursor": cursor,
+                "internal_ext": internal_ext,
+                "fetch_rule": "1",
+                "last_rtt": "0",
+                "did_rule": "3",
+                "resp_content_type": "protobuf",
+            }
+            qs = urlencode(params)
+            ab = quote(get_a_bogus(qs, USER_AGENT), safe="")
+            try:
+                response = self.session.get(
+                    f"https://live.douyin.com/webcast/im/fetch/?{qs}&a_bogus={ab}",
+                    headers=self._headers(referer=referer),
+                    timeout=self.timeout_seconds,
+                )
+                response.raise_for_status()
+                consecutive_errors = 0
+            except requests.RequestException:
+                consecutive_errors += 1
+                if consecutive_errors >= 5:
+                    raise PlatformResolverError("抖音弹幕连接中断")
+                time.sleep(min(2.0 * consecutive_errors, 6.0))
+                continue
+
+            next_cursor, next_ext, chats = _decode_douyin_im_fetch(response.content)
+            if next_cursor:
+                cursor = next_cursor
+            if next_ext:
+                internal_ext = next_ext
+
+            for msg_key, sender, content in chats:
+                if msg_key in seen_set:
+                    continue
+                if len(seen) == seen.maxlen:
+                    seen_set.discard(seen.popleft())
+                seen.append(msg_key)
+                seen_set.add(msg_key)
+                if not emit(sender, content):
+                    return
+            time.sleep(1.2)
+
+
+def _pb_fields(buf: bytes) -> list[tuple[int, int | bytes]]:
+    """轻量 Protobuf wire 解码器（仅处理 varint 与 length-delimited 字段）。"""
+    out: list[tuple[int, int | bytes]] = []
+    i, n = 0, len(buf)
+    while i < n:
+        tag = 0
+        shift = 0
+        while i < n:
+            b = buf[i]
+            i += 1
+            tag |= (b & 0x7F) << shift
+            shift += 7
+            if not (b & 0x80):
+                break
+        fn, wt = tag >> 3, tag & 7
+        if wt == 0:
+            val = 0
+            shift = 0
+            while i < n:
+                b = buf[i]
+                i += 1
+                val |= (b & 0x7F) << shift
+                shift += 7
+                if not (b & 0x80):
+                    break
+            out.append((fn, val))
+        elif wt == 2:
+            ln = 0
+            shift = 0
+            while i < n:
+                b = buf[i]
+                i += 1
+                ln |= (b & 0x7F) << shift
+                shift += 7
+                if not (b & 0x80):
+                    break
+            if i + ln > n:
+                break
+            out.append((fn, buf[i:i + ln]))
+            i += ln
+        elif wt == 1:
+            i += 8
+        elif wt == 5:
+            i += 4
+        else:
+            break
+    return out
+
+
+def _decode_douyin_im_fetch(buf: bytes) -> tuple[str, str, list[tuple[str, str, str]]]:
+    """解析 webcast/im/fetch 响应，返回 (cursor, internal_ext, [(msg_key, sender, content), ...])。"""
+    if not buf:
+        return "", "", []
+    cursor = ""
+    internal_ext = ""
+    chats: list[tuple[str, str, str]] = []
+    for fn, val in _pb_fields(buf):
+        if fn == 2 and isinstance(val, bytes):
+            cursor = val.decode("utf-8", "ignore")
+        elif fn == 5 and isinstance(val, bytes):
+            internal_ext = val.decode("utf-8", "ignore")
+        elif fn == 1 and isinstance(val, bytes):
+            method = ""
+            payload = b""
+            msg_id = 0
+            for mfn, mval in _pb_fields(val):
+                if mfn == 1 and isinstance(mval, bytes):
+                    method = mval.decode("utf-8", "ignore")
+                elif mfn == 2 and isinstance(mval, bytes):
+                    payload = mval
+                elif mfn == 3 and isinstance(mval, int):
+                    msg_id = mval
+            if method != "WebcastChatMessage" or not payload:
+                continue
+            sender = ""
+            content = ""
+            for cfn, cval in _pb_fields(payload):
+                if cfn == 2 and isinstance(cval, bytes):
+                    for ufn, uval in _pb_fields(cval):
+                        if ufn == 3 and isinstance(uval, bytes):
+                            sender = uval.decode("utf-8", "ignore").strip()
+                            break
+                elif cfn == 3 and isinstance(cval, bytes):
+                    content = cval.decode("utf-8", "ignore").strip()
+            if content:
+                key = str(msg_id) if msg_id else f"{sender}:{content}"
+                chats.append((key, sender, content))
+    return cursor, internal_ext, chats
