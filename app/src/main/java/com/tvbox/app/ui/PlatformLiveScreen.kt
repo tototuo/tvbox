@@ -680,11 +680,15 @@ private fun PlatformLivePlayerScreen(
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
                 when (event.nativeKeyEvent.keyCode) {
-                    AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                    AndroidKeyEvent.KEYCODE_DPAD_LEFT,
+                    AndroidKeyEvent.KEYCODE_CHANNEL_DOWN,
+                    -> {
                         actions.playPreviousPlatformLiveRoom()
                         true
                     }
-                    AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
+                    AndroidKeyEvent.KEYCODE_CHANNEL_UP,
+                    -> {
                         actions.playNextPlatformLiveRoom()
                         true
                     }
