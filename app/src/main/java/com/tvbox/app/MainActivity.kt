@@ -45,6 +45,7 @@ import com.tvbox.app.data.DefaultMovieRepository
 import com.tvbox.app.data.homePageCache
 import com.tvbox.app.data.DefaultPlatformLiveRepository
 import com.tvbox.app.data.DeviceBilibiliSession
+import com.tvbox.app.data.DeviceDouyuResolver
 import com.tvbox.app.data.ForkPlatformLiveRepository
 import com.tvbox.app.data.SharedBilibiliCookieStore
 import com.tvbox.app.data.DefaultLiveRepository
@@ -550,6 +551,7 @@ private class TvBoxViewModelFactory(
             platformLiveRepository = ForkPlatformLiveRepository(
                 deviceDelegate = DefaultPlatformLiveRepository(appContext),
                 bilibiliSession = bilibiliSession,
+                douyuResolver = DeviceDouyuResolver(appContext),
                 serviceUrlProvider = {
                     settingsPrefs.getString("platform_live_service_url", "").orEmpty().trim()
                         .ifBlank { BuildConfig.PLATFORM_LIVE_SERVICE_URL.trim() }
