@@ -363,9 +363,9 @@ private fun PlatformLiveRoomCard(
     val metaLine = if (favoritesMode) room.site.uppercase() else formatOnline(room.online)
     val shape = MaterialTheme.shapes.medium
     var focused by remember { mutableStateOf(false) }
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = Modifier.fillMaxWidth().tvFocusScale(shape)) {
         Column(
-            modifier = modifier.fillMaxWidth().tvFocusScale(shape).clip(shape)
+            modifier = modifier.fillMaxWidth().clip(shape)
                 .onFocusChanged { focused = it.isFocused }
                 .background(if (focused) Color(0xFF252525) else MaterialTheme.colorScheme.surface)
                 .clickable(onClick = onClick),
