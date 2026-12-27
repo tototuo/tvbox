@@ -124,7 +124,7 @@ internal fun AiRecommendContent(
                     AiSearchActions(state, entryFocus, Modifier, submit, actions::refreshAiRecommendationBatch)
                 }
             }
-            AiQuickPromptRow(inputEnabled) { prompt -> actions.submitAiRecommendation(prompt) }
+            AiQuickPromptRow(state.appSettings.aiQuickPrompts, inputEnabled) { prompt -> actions.submitAiRecommendation(prompt) }
             HorizontalDivider(color = TvColors.Border)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
@@ -218,6 +218,7 @@ private fun AiSetupRequiredState(entryFocus: FocusRequester, tabsFocus: FocusReq
 
 @Composable
 private fun AiQuickPromptRow(
+    prompts: List<String>,
     enabled: Boolean,
     onPromptClick: (String) -> Unit,
 ) {
@@ -226,7 +227,7 @@ private fun AiQuickPromptRow(
         contentPadding = PaddingValues(end = 8.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        rowItems(aiQuickPrompts) { prompt ->
+        rowItems(prompts.ifEmpty { aiQuickPrompts }) { prompt ->
             AiActionButton(
                 text = prompt,
                 onClick = { onPromptClick(prompt) },

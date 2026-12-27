@@ -115,6 +115,7 @@ internal fun SettingsScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
     DisposableEffect(lifecycleOwner, actions) {
         fun closePhoneForms() {
             actions.closeAiConfigDialog()
+            actions.closeAiPromptsDialog()
             actions.closeVideoApiConfigDialog()
             actions.closeTvSourceQr()
         }
@@ -304,6 +305,7 @@ internal fun SettingsScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
     }
 
     if (state.aiConfigDialogVisible) AiConfigDialog(state, actions)
+    if (state.aiPromptsDialogVisible) AiPromptsDialog(state, actions)
 
     val backFromCategory = {
         when {
@@ -476,11 +478,22 @@ internal fun SettingsScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
                         onClick = openAiEditor,
                     )
                     SettingsDivider()
+                    val keyStatus = when {
+                        !config?.apiKey.isNullOrBlank() -> "已配置"
+                        provider.id == AiProviders.default.id && BuildConfig.AI_API_KEY.isNotBlank() -> "已配置（内置默认）"
+                        else -> "未配置"
+                    }
                     SettingsRow(
-                        "API Key", if (config?.apiKey.isNullOrBlank()) "未配置" else "已配置",
+                        "API Key", keyStatus,
                         onClick = openAiEditor,
                     )
                 }
+                SettingsDivider()
+                SettingsRow(
+                    "AI 快捷推荐词",
+                    "${settings.aiQuickPrompts.size} 个 · 扫码编辑",
+                    onClick = actions::openAiPromptsDialog,
+                )
             }
             SettingsCategory.About -> {
                 if (activeMobilePage != MobileSettingsPage.About) {
