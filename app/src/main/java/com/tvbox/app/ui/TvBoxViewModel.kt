@@ -398,7 +398,7 @@ class TvBoxViewModel(
     private val playbackHealthRepository: PlaybackHealthRepository = DefaultPlaybackHealthRepositoryPlaceholder(),
     private val historyRepository: HistoryRepository,
     private val platformLiveFavoritesRepository: PlatformLiveFavoritesRepository,
-    private val defaultAiApiKey: String = BuildConfig.AI_API_KEY,
+    private val defaultAiApiKey: String = "",
     private val platformLiveServiceUrl: String = BuildConfig.PLATFORM_LIVE_SERVICE_URL,
     private val localTvFileReader: suspend (String) -> Pair<String, List<LiveChannel>> = {
         error("当前设备无法读取文件路径。")
@@ -3261,7 +3261,7 @@ class TvBoxViewModel(
         val serviceUrl = effectivePlatformLiveServiceUrl
         _state.update { it.copy(bilibiliLogin = null, bilibiliLoginStatusError = null) }
         viewModelScope.launch {
-            runCatching { platformLiveRepository.bilibiliLoginStatus(serviceUrl) }
+            runCatching { platformLiveRepository.bilibiliLoginStatus() }
                 .onSuccess { status -> _state.update { it.copy(bilibiliLogin = status) } }
                 .onFailure { error -> _state.update { it.copy(bilibiliLoginStatusError = error.userMessage()) } }
         }
@@ -3272,7 +3272,7 @@ class TvBoxViewModel(
         if (serviceUrl.isBlank()) return
         _state.update { it.copy(douyinLogin = null, douyinLoginStatusError = null) }
         viewModelScope.launch {
-            runCatching { platformLiveRepository.douyinLoginStatus(serviceUrl) }
+            runCatching { platformLiveRepository.douyinLoginStatus() }
                 .onSuccess { status -> _state.update { it.copy(douyinLogin = status) } }
                 .onFailure { error -> _state.update { it.copy(douyinLoginStatusError = error.userMessage()) } }
         }
@@ -3282,7 +3282,7 @@ class TvBoxViewModel(
         val serviceUrl = effectivePlatformLiveServiceUrl
         if (serviceUrl.isBlank()) return
         viewModelScope.launch {
-            runCatching { platformLiveRepository.douyinLogout(serviceUrl) }
+            runCatching { platformLiveRepository.douyinLogout() }
                 .onSuccess {
                     _state.update {
                         it.copy(
@@ -3309,7 +3309,7 @@ class TvBoxViewModel(
         }
         douyinLoginJob = viewModelScope.launch {
             try {
-                val qrcode = platformLiveRepository.douyinLoginQrcode(serviceUrl)
+                val qrcode = platformLiveRepository.douyinLoginQrcode()
                 _state.update {
                     it.copy(
                         douyinLoginQrUrl = qrcode.url,
@@ -3318,7 +3318,7 @@ class TvBoxViewModel(
                 }
                 while (true) {
                     delay(2_000L)
-                    val poll = runCatching { platformLiveRepository.douyinLoginPoll(serviceUrl, qrcode.qrcodeKey) }
+                    val poll = runCatching { platformLiveRepository.douyinLoginPoll(qrcode.qrcodeKey) }
                         .getOrNull() ?: continue
                     when (poll.state) {
                         "waiting", "scanned" -> _state.update { it.copy(douyinLoginMessage = poll.message) }
@@ -3396,13 +3396,13 @@ class TvBoxViewModel(
         bilibiliLoginJob = viewModelScope.launch {
             try {
                 repeat(BILIBILI_QR_MAX_ROUNDS) {
-                    val qrcode = platformLiveRepository.bilibiliLoginQrcode(serviceUrl)
+                    val qrcode = platformLiveRepository.bilibiliLoginQrcode()
                     _state.update {
                         it.copy(bilibiliLoginQrUrl = qrcode.url, bilibiliLoginMessage = "请用 B站 App 扫码，并在手机上确认登录")
                     }
                     while (true) {
                         delay(BILIBILI_POLL_INTERVAL_MS)
-                        val poll = runCatching { platformLiveRepository.bilibiliLoginPoll(serviceUrl, qrcode.qrcodeKey) }
+                        val poll = runCatching { platformLiveRepository.bilibiliLoginPoll(qrcode.qrcodeKey) }
                             .getOrNull() ?: continue
                         when (poll.state) {
                             "success" -> {
@@ -3438,7 +3438,7 @@ class TvBoxViewModel(
     fun logoutBilibili() {
         val serviceUrl = effectivePlatformLiveServiceUrl
         viewModelScope.launch {
-            runCatching { platformLiveRepository.bilibiliLogout(serviceUrl) }
+            runCatching { platformLiveRepository.bilibiliLogout() }
                 .onFailure { error -> _state.update { it.copy(bilibiliLoginMessage = error.userMessage()) } }
                 .onSuccess {
                     _state.update { it.copy(bilibiliLogin = BilibiliLoginStatus(), bilibiliLoginDialogVisible = false) }
@@ -3497,7 +3497,7 @@ class TvBoxViewModel(
         if (favorites.isEmpty()) return
         platformLiveJob?.cancel()
         platformLiveJob = viewModelScope.launch {
-            val statuses = runCatching { platformLiveRepository.getRoomStatuses(serviceUrl, favorites) }
+            val statuses = runCatching { platformLiveRepository.getRoomStatuses(favorites) }
                 .getOrNull() ?: return@launch
             currentCoroutineContext().ensureActive()
             _state.update { current ->
@@ -4371,7 +4371,7 @@ class TvBoxViewModel(
                     platformLiveStream = null,
                 )
             }
-            runCatching { platformLiveRepository.getSites(serviceUrl) }
+            runCatching { platformLiveRepository.getSites() }
                 .onSuccess { sites ->
                     currentCoroutineContext().ensureActive()
                     if (_state.value.screen != TvScreen.PlatformLive ||
@@ -4427,7 +4427,7 @@ class TvBoxViewModel(
                     it.copy(platformLiveLoading = true, platformLiveError = null)
                 }
             }
-            runCatching { platformLiveRepository.getCategoryTree(serviceUrl, site.id) }
+            runCatching { platformLiveRepository.getCategoryTree(site.id) }
                 .onSuccess { tree ->
                     currentCoroutineContext().ensureActive()
                     val current = _state.value
@@ -4484,7 +4484,7 @@ class TvBoxViewModel(
             }
             for (page in startPage until (startPage + maxPages)) {
                 val result = try {
-                    platformLiveRepository.getRooms(serviceUrl, site.id, category.id, page)
+                    platformLiveRepository.getRooms(site.id, category.id, page)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -4557,7 +4557,7 @@ class TvBoxViewModel(
                     it.copy(platformLiveResolving = true, platformLiveError = null, platformLiveStream = null)
                 }
             }
-            runCatching { platformLiveRepository.resolve(serviceUrl, room, forceRefresh) }
+            runCatching { platformLiveRepository.resolve(room, forceRefresh) }
                 .onSuccess { stream ->
                     currentCoroutineContext().ensureActive()
                     _state.update {

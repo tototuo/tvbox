@@ -52,8 +52,6 @@ import com.tvbox.app.domain.PlatformLiveCategory
 import com.tvbox.app.domain.PlatformLiveParentCategory
 import com.tvbox.app.domain.PlatformLiveSite
 import com.tvbox.app.domain.TvTheme
-import com.tvbox.app.ui.components.ErrorState
-import com.tvbox.app.ui.components.LoadingState
 import com.tvbox.app.ui.components.PageSurface
 import com.tvbox.app.ui.theme.TvColors
 
@@ -64,7 +62,7 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
     val favoriteFocus = remember { FocusRequester() }
     var restoreRoomFocus by remember { mutableStateOf(true) }
     var accountsVisible by remember { mutableStateOf(false) }
-    if (accountsVisible && !state.bilibiliLoginDialogVisible) {
+    if (accountsVisible && !state.bilibiliLoginDialogVisible && !state.douyinLoginDialogVisible) {
         PlatformLiveAccountsDialog(state, actions, onDismiss = { accountsVisible = false })
     }
     val favoritesEmpty = favorites && state.platformLiveRooms.isEmpty()
@@ -91,58 +89,99 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
         }
     }
 
-    PageSurface { padding ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-            val usePlatformRail = cinema && maxWidth >= 620.dp
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    if (cinema) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("TVBox", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                            Box(Modifier.padding(horizontal = 12.dp).width(1.dp).height(18.dp).background(TvColors.Border))
-                            Text("直播", style = MaterialTheme.typography.titleMedium, color = TvColors.TextSecondary)
-                        }
-                    } else {
-                        Text("直播", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    if (state.useMobileLayout) {
+        PlatformLiveRoomsPanel(
+            state = state, actions = actions, favoritesMode = favorites,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            restoreRoomFocus = false, phone = true,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobilePageHeading(if (favorites) "收藏的直播间" else "直播") {
+                    androidx.compose.material3.TextButton(onClick = onFavorites) {
+                        Text(if (favorites) "返回" else "☆ 收藏", color = TvColors.TextPrimary, maxLines = 1)
                     }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        PlatformLiveOption(
-                            text = "账号管理",
-                            selected = accountsVisible,
-                            onClick = { accountsVisible = true },
-                        )
-                        if (!usePlatformRail) {
-                            PlatformLiveFavoriteOption(favorites, favoriteFocus, onFavorites)
+                }
+                if (!favorites) {
+                    if (state.platformLiveSites.isNotEmpty()) {
+                        val siteRow = rememberLazyListState()
+                        val activeSite = state.platformLiveSelectedSite?.id
+                        LaunchedEffect(activeSite, state.platformLiveSites) {
+                            val index = state.platformLiveSites.indexOfFirst { it.id == activeSite }
+                            if (index >= 0 && siteRow.layoutInfo.visibleItemsInfo.none { it.index == index }) siteRow.scrollToItem(index)
+                        }
+                        LazyRow(Modifier.fillMaxWidth(), state = siteRow, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(state.platformLiveSites, key = { it.id }) { site ->
+                                PlatformLiveOption(site.name, site.id == activeSite, platform = true, onClick = { onSite(site) })
+                            }
+                        }
+                    }
+                    if (state.platformLiveDestination == PlatformLiveDestination.Rooms) {
+                        PlatformLiveRoomSearch(state, actions, phone = true)
+                    }
+                    if (state.platformLiveParentCategories.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (state.platformLiveParentCategories.size > 1) {
+                                PlatformLiveGroupMenu(state.platformLiveParentCategories, state.platformLiveSelectedParentCategory,
+                                    compact = true, onSelect = onGroup)
+                            }
+                            PlatformLiveCategoryTabs(state, onCategory, Modifier.weight(1f), phone = true)
                         }
                     }
                 }
-                Spacer(Modifier.height(10.dp))
+            }
+        }
+        return
+    }
+    PageSurface { padding ->
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+            val usePlatformRail = cinema && maxWidth >= 620.dp
+            Row(Modifier.fillMaxSize()) {
                 if (usePlatformRail) {
-                    HorizontalDivider(color = TvColors.Border)
-                    Row(Modifier.weight(1f).fillMaxWidth()) {
-                        PlatformLiveSiteRail(state, favorites, favoriteFocus, onSite, onFavorites)
-                        Box(Modifier.fillMaxHeight().width(1.dp).background(TvColors.Border))
-                        PlatformLiveBrowserContent(
-                            state, actions, cinema, favorites, restoreRoomFocus, onGroup, onCategory,
-                            Modifier.weight(1f).fillMaxHeight().padding(start = 16.dp, top = 12.dp),
-                        )
+                    PlatformLiveSiteRail(state, favorites, favoriteFocus, onSite, onFavorites)
+                    Box(Modifier.fillMaxHeight().width(1.dp).background(TvColors.Border))
+                }
+                PlatformLiveRoomsPanel(
+                    state = state,
+                    actions = actions,
+                    favoritesMode = favorites,
+                    modifier = Modifier.weight(1f).fillMaxHeight().padding(start = if (usePlatformRail) 16.dp else 0.dp),
+                    restoreRoomFocus = restoreRoomFocus,
+                ) {
+                    Column {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            if (cinema) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("TVBox", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    Box(Modifier.padding(horizontal = 12.dp).width(1.dp).height(18.dp).background(TvColors.Border))
+                                    Text("直播", style = MaterialTheme.typography.titleMedium, color = TvColors.TextSecondary)
+                                }
+                            } else {
+                                Text("直播", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PlatformLiveOption(
+                                    text = "账号管理",
+                                    selected = accountsVisible,
+                                    onClick = { accountsVisible = true },
+                                )
+                                if (!usePlatformRail) PlatformLiveFavoriteOption(favorites, favoriteFocus, onFavorites)
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        if (!usePlatformRail && state.platformLiveSites.isNotEmpty()) {
+                            PlatformLiveSiteTabs(state, favorites, onSite)
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        PlatformLiveBrowseFilters(state, actions, cinema, favorites, onGroup, onCategory)
                     }
-                } else {
-                    if (state.platformLiveSites.isNotEmpty()) {
-                        PlatformLiveSiteTabs(state, favorites, onSite)
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    PlatformLiveBrowserContent(
-                        state, actions, cinema, favorites, restoreRoomFocus, onGroup, onCategory,
-                        Modifier.weight(1f).fillMaxWidth(),
-                    )
                 }
             }
         }
@@ -150,15 +189,13 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
 }
 
 @Composable
-private fun PlatformLiveBrowserContent(
+private fun PlatformLiveBrowseFilters(
     state: TvBoxUiState,
     actions: TvBoxViewModel,
     cinema: Boolean,
     favorites: Boolean,
-    restoreRoomFocus: Boolean,
     onGroup: (PlatformLiveParentCategory) -> Unit,
     onCategory: (PlatformLiveCategory) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val site = state.platformLiveSelectedSite
     val group = state.platformLiveSelectedParentCategory
@@ -166,7 +203,7 @@ private fun PlatformLiveBrowserContent(
     val hasGroups = !favorites && state.platformLiveParentCategories.isNotEmpty()
     val showRooms = favorites || state.platformLiveDestination == PlatformLiveDestination.Rooms
 
-    Column(modifier) {
+    Column {
         if (hasGroups && !cinema) {
             Row(
                 modifier = Modifier.fillMaxWidth().focusGroup(),
@@ -195,24 +232,6 @@ private fun PlatformLiveBrowserContent(
         if (cinema && hasGroups) {
             Spacer(Modifier.height(5.dp))
             PlatformLiveCategoryTabs(state, onCategory, Modifier.fillMaxWidth())
-        }
-        when {
-            showRooms -> key(favorites, site?.id, category?.id) {
-                PlatformLiveRoomsPanel(
-                    state, actions, favoritesMode = favorites, modifier = Modifier.weight(1f),
-                    restoreRoomFocus = restoreRoomFocus,
-                )
-            }
-            state.platformLiveLoading -> LoadingState(
-                if (site == null) "正在加载直播平台" else "正在加载直播分类",
-                Modifier.weight(1f),
-            )
-            state.platformLiveError != null -> ErrorState(
-                state.platformLiveError, actions::refreshPlatformLive, Modifier.weight(1f),
-            )
-            else -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("选择直播分类", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
         }
     }
 }
@@ -290,6 +309,7 @@ private fun PlatformLiveCategoryTabs(
     state: TvBoxUiState,
     onCategory: (PlatformLiveCategory) -> Unit,
     modifier: Modifier,
+    phone: Boolean = false,
 ) {
     val groupId = state.platformLiveSelectedParentCategory?.id
     val selectedId = state.platformLiveSelectedCategory?.id
@@ -309,7 +329,8 @@ private fun PlatformLiveCategoryTabs(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(categories, key = { it.id }) { category ->
-                PlatformLiveOption(category.name, category.id == selectedId, onClick = { onCategory(category) })
+                if (phone) MobileUnderlineTab(category.name, category.id == selectedId, { onCategory(category) })
+                else PlatformLiveOption(category.name, category.id == selectedId, onClick = { onCategory(category) })
             }
         }
     }

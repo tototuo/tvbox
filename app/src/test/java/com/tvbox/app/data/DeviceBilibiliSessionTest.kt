@@ -58,9 +58,9 @@ class DeviceBilibiliSessionTest {
 
     @Test
     fun hybridRepositoryReturnsFourDeviceSitesEvenWithoutServiceUrl() = runBlocking {
-        val repo = DefaultPlatformLiveRepository()
-        val sites = repo.getSites(serviceUrl = "")
+        val repo = ForkPlatformLiveRepository()
+        val sites = repo.getSites()
         assertEquals(listOf("douyu", "huya", "bilibili", "kuaishou"), sites.map { it.id })
-        assertFalse(repo.bilibiliLoginStatus(serviceUrl = "").loggedIn)
+        assertFalse(repo.bilibiliLoginStatus().loggedIn)
     }
 }

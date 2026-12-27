@@ -27,7 +27,8 @@ class DevicePlatformLiveResolverTest {
                 assertEquals(f.origin, u.host)
                 DeviceLiveResponse(u, 200, f.responses[requested.size].also { requested += url })
             }
-            val stream = resolver.resolve(room(f.site, f.id))
+            val stream = DefaultPlatformLiveRepository(resolver)
+                .resolve(room(f.site, f.id), forceRefresh = true)
             assertEquals(f.responses.size, requested.size)
             assertEquals(f.protocol, stream.protocol)
             assertEquals(1, stream.candidates.size)
@@ -44,7 +45,7 @@ class DevicePlatformLiveResolverTest {
                 DeviceLiveResponse(checkNotNull(url.toHttpUrlOrNull()), code, body)
             }
             val failure = runCatching {
-                resolver.resolve(room(site))
+                DefaultPlatformLiveRepository(resolver).resolve(room(site))
             }.exceptionOrNull()
             assertTrue(failure is IOException)
             assertTrue(failure?.message.orEmpty().contains(expected))

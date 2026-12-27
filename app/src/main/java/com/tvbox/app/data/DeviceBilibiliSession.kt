@@ -5,6 +5,9 @@ import com.tvbox.app.domain.PlatformLiveRoom
 import com.tvbox.app.domain.PlatformLiveStreamCandidate
 import com.tvbox.app.domain.ResolvedPlatformLiveStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -18,6 +21,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -180,7 +185,8 @@ class DeviceBilibiliSession(
                 ?.let { playUrl = it }
         }
 
-        val (candidates, actualQn) = extractCandidates(playUrl)
+        val (rawCandidates, actualQn) = extractCandidates(playUrl)
+        val candidates = rankLiveCandidatesBySpeed(rawCandidates)
         if (candidates.isEmpty()) {
             throw IOException("本机取流 · 哔哩哔哩：平台未提供可用的公开播放地址")
         }
@@ -458,6 +464,45 @@ internal fun deprioritizePcdnCandidates(
     val normal = candidates.filterNot { isPcdnLiveUrl(it.url) }
     val pcdn = candidates.filter { isPcdnLiveUrl(it.url) }
     return (normal + pcdn).distinctBy { it.url }
+}
+
+/** 非 PCDN 节点优先，再按并发 TCP 握手 RTT 从快到慢排序（单节点超时 600ms）。 */
+internal suspend fun rankLiveCandidatesBySpeed(
+    candidates: List<PlatformLiveStreamCandidate>,
+    timeoutMs: Int = 600,
+): List<PlatformLiveStreamCandidate> = withContext(Dispatchers.IO) {
+    val deduped = deprioritizePcdnCandidates(candidates)
+    if (deduped.size <= 1) return@withContext deduped
+    val uniqueEndpoints = deduped.mapNotNull { candidate ->
+        val parsed = candidate.url.toHttpUrlOrNull() ?: return@mapNotNull null
+        parsed.host to parsed.port
+    }.distinct()
+    val rttByEndpoint = coroutineScope {
+        uniqueEndpoints.map { (host, port) ->
+            async {
+                (host to port) to probeTcpRttMs(host, port, timeoutMs)
+            }
+        }.awaitAll().toMap()
+    }
+    deduped.sortedWith(
+        compareBy<PlatformLiveStreamCandidate>(
+            { if (isPcdnLiveUrl(it.url)) 1 else 0 },
+            {
+                val parsed = it.url.toHttpUrlOrNull()
+                if (parsed == null) Long.MAX_VALUE else rttByEndpoint[parsed.host to parsed.port] ?: Long.MAX_VALUE
+            },
+        ),
+    )
+}
+
+private fun probeTcpRttMs(host: String, port: Int, timeoutMs: Int): Long {
+    val startNs = System.nanoTime()
+    return runCatching {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(host, port), timeoutMs)
+        }
+        (System.nanoTime() - startNs) / 1_000_000L
+    }.getOrDefault(Long.MAX_VALUE)
 }
 
 private fun extractReturnedQn(playUrl: JsonObject): Int {

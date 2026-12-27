@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,17 +25,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,17 +46,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import com.tvbox.app.data.BilibiliLoginStatus
-import com.tvbox.app.data.PlatformLiveRoomStatus
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -73,18 +68,22 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.tvbox.app.BuildConfig
+import com.tvbox.app.data.PlatformLiveRoomStatus
 import com.tvbox.app.domain.PlatformLiveRoom
 import com.tvbox.app.domain.ResolvedPlatformLiveStream
 import com.tvbox.app.domain.TvTheme
+import com.tvbox.app.domain.playbackFormat
+import com.tvbox.app.domain.platformLivePlaybackPolicy
+import com.tvbox.app.domain.supportsDirectFlv
 import com.tvbox.app.ui.components.ErrorState
 import com.tvbox.app.ui.components.LoadingState
 import com.tvbox.app.ui.components.PageSurface
@@ -100,88 +99,15 @@ fun PlatformLiveScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
     if (state.douyinLoginDialogVisible) {
         DouyinLoginDialog(state = state, actions = actions)
     }
+    val phoneBrowserState = rememberSaveableStateHolder()
     if (state.platformLiveDestination == PlatformLiveDestination.Player) {
         PlatformLivePlayerScreen(state, actions)
+    } else if (state.useMobileLayout) {
+        phoneBrowserState.SaveableStateProvider("platform-phone-browser") {
+            PlatformLiveBrowserScreen(state, actions)
+        }
     } else {
         PlatformLiveBrowserScreen(state, actions)
-    }
-}
-
-/** 直播账号管理：每个平台一块——第一行平台名，第二行状态（B站实时检测 Cookie），下面一行操作按钮。 */
-@Composable
-internal fun PlatformLiveAccountsDialog(state: TvBoxUiState, actions: TvBoxViewModel, onDismiss: () -> Unit) {
-    val login = state.bilibiliLogin
-    val (bilibiliStatus, bilibiliColor) = bilibiliLoginStatusLine(login, state.bilibiliLoginStatusError)
-    val douyin = state.douyinLogin
-    val (douyinStatus, douyinColor) = when {
-        state.douyinLoginStatusError != null -> "状态查询失败：${state.douyinLoginStatusError}" to MaterialTheme.colorScheme.error
-        douyin == null -> "正在检测 Cookie..." to MaterialTheme.colorScheme.onSurfaceVariant
-        douyin.loggedIn -> {
-            val exp = douyin.expireDate.takeIf { it.isNotBlank() }?.let { "（有效期至 $it）" }.orEmpty()
-            "已登录 · 已解锁原画 / 蓝光$exp" to Color(0xFF4ADE80)
-        }
-        douyin.expired -> "Cookie 已过期（请更新服务端 douyin_cookie.txt）" to MaterialTheme.colorScheme.error
-        else -> "未登录（仅支持部分超清/高清，可在服务端配置 douyin_cookie.txt）" to MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("账号管理") },
-        text = {
-            Column(modifier = Modifier.width(640.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                LiveAccountBlock(platform = "哔哩哔哩", status = bilibiliStatus, statusColor = bilibiliColor) {
-                    if (login?.loggedIn == true) {
-                        SettingsActionButton(text = "切换账号", onClick = actions::switchBilibiliAccount)
-                        SettingsActionButton(text = "退出登录", onClick = actions::logoutBilibili)
-                    } else {
-                        SettingsActionButton(text = "扫码登录", onClick = actions::openBilibiliLoginDialog)
-                    }
-                    SettingsActionButton(text = "重新检测", onClick = actions::refreshBilibiliLoginStatus)
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-                LiveAccountBlock(platform = "抖音", status = douyinStatus, statusColor = douyinColor) {
-                    if (douyin?.loggedIn == true) {
-                        SettingsActionButton(text = "扫码换号", onClick = actions::openDouyinLoginDialog)
-                        SettingsActionButton(text = "退出登录", onClick = actions::logoutDouyin)
-                    } else {
-                        SettingsActionButton(text = "扫码登录", onClick = actions::openDouyinLoginDialog)
-                    }
-                    SettingsActionButton(text = "重新检测", onClick = actions::refreshDouyinLoginStatus)
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-                LiveAccountBlock(
-                    platform = "斗鱼 · 虎牙 · 快手",
-                    status = "未实现（不登录也能看，部分平台画质受限）",
-                    statusColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-                Text(
-                    text = "登录后 B站 / 抖音直播可以看原画 / 蓝光。登录信息只保存在解析服务那台电脑上。",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        },
-        confirmButton = { SettingsActionButton(text = "关闭", onClick = onDismiss) },
-    )
-}
-
-@Composable
-private fun LiveAccountBlock(
-    platform: String,
-    status: String,
-    statusColor: Color,
-    actionsContent: (@Composable () -> Unit)? = null,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-        Text(platform, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text(status, color = statusColor, style = MaterialTheme.typography.bodyMedium)
-        if (actionsContent != null) {
-            Row(
-                modifier = Modifier.padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) { actionsContent() }
-        }
     }
 }
 
@@ -192,39 +118,52 @@ internal fun PlatformLiveRoomsPanel(
     favoritesMode: Boolean,
     modifier: Modifier = Modifier,
     restoreRoomFocus: Boolean,
+    phone: Boolean = false,
+    header: @Composable () -> Unit,
 ) {
     val gridState = rememberLazyGridState()
     val selectedRoomFocusRequester = remember { FocusRequester() }
     val loadMoreTargetFocusRequester = remember { FocusRequester() }
     val loadMoreCardFocusRequester = remember { FocusRequester() }
-    var pendingLoadMoreFocusIndex by remember(state.platformLiveSelectedSite?.id, state.platformLiveSelectedCategory?.id) {
+    val query = state.platformLiveRoomQuery
+    val scope = Triple(favoritesMode, state.platformLiveSelectedSite?.id, state.platformLiveSelectedCategory?.id)
+    var pendingLoadMoreFocusIndex by remember(scope, query) {
         mutableStateOf<Int?>(null)
     }
-    val query = state.platformLiveRoomQuery
     val searching = !favoritesMode && query.isNotBlank()
     val rooms = remember(state.platformLiveRooms, query) { state.visiblePlatformLiveRooms }
     val hasMore = !favoritesMode && state.platformLiveRoomPage < state.platformLiveRoomPageCount
+    val loadMoreRoomFocusIndex = pendingLoadMoreFocusIndex?.let { index ->
+        when {
+            index < rooms.size -> index
+            !hasMore && rooms.isNotEmpty() -> rooms.lastIndex
+            else -> null
+        }
+    }
     val selectedRoomId = state.platformLiveRooms.getOrNull(state.platformLiveRoomIndex)?.id
     val selectedRoomIndex = rooms.indexOfFirst { it.id == selectedRoomId }.coerceAtLeast(0)
     val loading = !favoritesMode && state.platformLiveLoading
     val error = if (favoritesMode) null else state.platformLiveError
-    val roomGridReady = rooms.isNotEmpty() && !loading && error == null
+    val showRooms = favoritesMode || state.platformLiveDestination == PlatformLiveDestination.Rooms
+    val roomGridReady = showRooms && rooms.isNotEmpty() && !loading && error == null
     val cinema = state.appSettings.theme == TvTheme.Cinema
     var restoredFocus by remember { mutableStateOf(false) }
-    var displayedQuery by remember { mutableStateOf(query) }
-    LaunchedEffect(query) {
-        if (query != displayedQuery) {
+    val location = scope to query
+    var displayedLocation by remember { mutableStateOf(location) }
+    LaunchedEffect(location) {
+        if (displayedLocation != location) {
             restoredFocus = true
-            displayedQuery = query
-            if (error == null && !loading) gridState.scrollToItem(0)
+            displayedLocation = location
+            gridState.scrollToItem(0)
         }
     }
-    LaunchedEffect(rooms.size, state.platformLiveLoadingMore, pendingLoadMoreFocusIndex) {
-        val target = pendingLoadMoreFocusIndex ?: return@LaunchedEffect
-        if (state.platformLiveLoadingMore) return@LaunchedEffect
-        if (target < rooms.size) {
-            if (gridState.layoutInfo.visibleItemsInfo.none { it.index == target }) {
-                gridState.scrollToItem(target)
+    LaunchedEffect(loadMoreRoomFocusIndex, hasMore, state.platformLiveLoadingMore, pendingLoadMoreFocusIndex) {
+        if (pendingLoadMoreFocusIndex == null || state.platformLiveLoadingMore) return@LaunchedEffect
+        val target = loadMoreRoomFocusIndex
+        if (target != null) {
+            val gridIndex = target + 1
+            if (gridState.layoutInfo.visibleItemsInfo.none { it.index == gridIndex }) {
+                gridState.scrollToItem(gridIndex)
             }
             loadMoreTargetFocusRequester.requestPlayerControlFocus()
         } else if (hasMore) {
@@ -232,44 +171,65 @@ internal fun PlatformLiveRoomsPanel(
         }
         pendingLoadMoreFocusIndex = null
     }
-    LaunchedEffect(roomGridReady, state.platformLiveRoomIndex) {
-        if (!roomGridReady) return@LaunchedEffect
-        val isInitialRestore = !restoredFocus && restoreRoomFocus
-        val isLoadMoreFocus = restoredFocus && state.platformLiveRoomIndex > 0
-        if (!isInitialRestore && !isLoadMoreFocus) return@LaunchedEffect
+    LaunchedEffect(roomGridReady) {
+        if (!roomGridReady || restoredFocus || !restoreRoomFocus) return@LaunchedEffect
         restoredFocus = true
-        if (gridState.layoutInfo.visibleItemsInfo.none { it.index == selectedRoomIndex }) {
-            gridState.scrollToItem(selectedRoomIndex)
+        val gridIndex = selectedRoomIndex + 1
+        if (gridState.layoutInfo.visibleItemsInfo.none { it.index == gridIndex }) {
+            gridState.scrollToItem(gridIndex)
         }
         selectedRoomFocusRequester.requestPlayerControlFocus()
     }
-    val emptyMessage = if (favoritesMode) "还没有收藏的直播房间" else "这个分类暂时没有正在直播的房间"
-    Column(modifier) {
-        state.platformLiveFavoriteError?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(bottom = 8.dp))
+
+    BoxWithConstraints(modifier) {
+        val columns = when {
+            phone && maxWidth < 540.dp -> 2
+            !cinema && maxWidth >= 780.dp -> 4
+            maxWidth >= if (cinema) 620.dp else 540.dp -> 3
+            else -> 2
         }
-        when {
-            loading -> LoadingState("正在加载直播间", Modifier.weight(1f))
-            error != null -> ErrorState(error, actions::refreshPlatformLive, Modifier.weight(1f))
-            state.platformLiveRooms.isEmpty() && !hasMore -> {
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text(emptyMessage, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val statusModifier = Modifier.fillMaxWidth().height((maxHeight * 0.45f).coerceAtLeast(120.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            state = gridState,
+            contentPadding = PaddingValues(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (phone) 10.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(if (phone) 12.dp else 14.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item(key = "live-header", span = { GridItemSpan(maxLineSpan) }) {
+                Column {
+                    header()
+                    state.platformLiveFavoriteError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
+                    }
                 }
             }
-            else -> BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val columns = when {
-                    !cinema && maxWidth >= 780.dp -> 4
-                    maxWidth >= if (cinema) 620.dp else 540.dp -> 3
-                    else -> 2
+            when {
+                loading || error != null || !showRooms || (state.platformLiveRooms.isEmpty() && !hasMore) -> {
+                    item(key = "live-status", span = { GridItemSpan(maxLineSpan) }) {
+                        when {
+                            loading -> {
+                                val text = when {
+                                    state.platformLiveSelectedSite == null -> "正在加载直播平台"
+                                    showRooms -> "正在加载直播间"
+                                    else -> "正在加载直播分类"
+                                }
+                                LoadingState(text, statusModifier)
+                            }
+                            error != null -> ErrorState(error, actions::refreshPlatformLive, statusModifier)
+                            else -> Box(statusModifier, contentAlignment = Alignment.Center) {
+                                val text = when {
+                                    !showRooms -> "选择直播分类"
+                                    favoritesMode -> "还没有收藏的直播房间"
+                                    else -> "这个分类暂时没有正在直播的房间"
+                                }
+                                Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                 }
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    state = gridState,
-                    contentPadding = PaddingValues(horizontal = 5.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
+                else -> {
                     itemsIndexed(rooms, key = { _, room -> room.id }) { index, room ->
                         PlatformLiveRoomCard(
                             room = room,
@@ -278,13 +238,14 @@ internal fun PlatformLiveRoomsPanel(
                             onToggleFavorite = { actions.togglePlatformLiveFavorite(room) },
                             favoritesMode = favoritesMode,
                             liveStatus = if (favoritesMode) state.platformLiveFavoriteStatuses[room.id] else null,
+                            phone = phone,
                             modifier = Modifier
                                 .then(
                                     if (index == selectedRoomIndex) Modifier.focusRequester(selectedRoomFocusRequester)
                                     else Modifier
                                 )
                                 .then(
-                                    if (index == pendingLoadMoreFocusIndex) Modifier.focusRequester(loadMoreTargetFocusRequester)
+                                    if (index == loadMoreRoomFocusIndex) Modifier.focusRequester(loadMoreTargetFocusRequester)
                                     else Modifier
                                 ),
                         )
@@ -305,7 +266,7 @@ internal fun PlatformLiveRoomsPanel(
                                 text = when {
                                     state.platformLiveLoadMoreFailed -> "加载失败，重试本页"
                                     searching -> "继续搜索"
-                                    else -> "已加载 ${state.platformLiveRoomPage}/${state.platformLiveRoomPageCount} 页"
+                                    else -> "加载更多（${state.platformLiveRoomPage}/${state.platformLiveRoomPageCount}）"
                                 },
                                 onClick = {
                                     pendingLoadMoreFocusIndex = rooms.size
@@ -322,7 +283,7 @@ internal fun PlatformLiveRoomsPanel(
 }
 
 @Composable
-internal fun PlatformLiveRoomSearch(state: TvBoxUiState, actions: TvBoxViewModel, modifier: Modifier = Modifier) {
+internal fun PlatformLiveRoomSearch(state: TvBoxUiState, actions: TvBoxViewModel, modifier: Modifier = Modifier, phone: Boolean = false) {
     var draft by rememberSaveable(state.platformLiveSelectedSite?.id, state.platformLiveSelectedCategory?.id) {
         mutableStateOf(state.platformLiveRoomQuery)
     }
@@ -342,9 +303,12 @@ internal fun PlatformLiveRoomSearch(state: TvBoxUiState, actions: TvBoxViewModel
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
-                modifier = Modifier.weight(1f).focusRequester(inputFocus)
+                modifier = Modifier.weight(1f).then(if (phone) Modifier.height(52.dp) else Modifier).focusRequester(inputFocus)
                     .semantics { contentDescription = "用户名或直播标题" },
-                placeholder = { Text("用户名或直播标题", maxLines = 1) },
+                placeholder = { Text(if (phone) "搜索主播或标题" else "用户名或直播标题", maxLines = 1) },
+                leadingIcon = if (phone) {
+                    { SearchToolbarGlyph(SearchToolbarIcon.Search, MaterialTheme.colorScheme.onSurfaceVariant, 19.dp) }
+                } else null,
                 trailingIcon = if (canClear) {
                     {
                         IconButton(
@@ -362,13 +326,18 @@ internal fun PlatformLiveRoomSearch(state: TvBoxUiState, actions: TvBoxViewModel
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submit() }),
             )
-            val shape = RoundedCornerShape(8.dp)
-            Button(
-                onClick = submit,
-                enabled = !state.platformLiveLoading,
-                shape = shape,
-                modifier = Modifier.tvFocusScale(shape, focusedBorder = Color.White, idleBorder = Color.Transparent),
-            ) { Text("搜索") }
+            if (phone) {
+                SearchIconButton(SearchToolbarIcon.Search, submit, Modifier.size(width = 46.dp, height = 50.dp),
+                    height = 50.dp, enabled = !state.platformLiveLoading)
+            } else {
+                val shape = RoundedCornerShape(8.dp)
+                Button(
+                    onClick = submit,
+                    enabled = !state.platformLiveLoading,
+                    shape = shape,
+                    modifier = Modifier.tvFocusScale(shape, focusedBorder = Color.White, idleBorder = Color.Transparent),
+                ) { Text("搜索") }
+            }
         }
         if (state.platformLiveRoomQuery.isNotEmpty()) {
             Text(
@@ -391,98 +360,73 @@ private fun PlatformLiveRoomCard(
     favoritesMode: Boolean,
     liveStatus: PlatformLiveRoomStatus? = null,
     modifier: Modifier = Modifier,
+    phone: Boolean = false,
 ) {
-    val onlineLabel = when {
-        favoritesMode && liveStatus?.live == true && room.online > 0 -> "${room.site.uppercase()} · ${formatOnline(room.online)}"
-        favoritesMode -> room.site.uppercase()
-        else -> formatOnline(room.online)
-    }
-    val subtitle = listOf(room.anchor, onlineLabel)
+    val displayTitle = liveStatus?.title?.takeIf { it.isNotBlank() } ?: room.title
+    val displayCover = liveStatus?.cover?.takeIf { it.isNotBlank() } ?: room.cover
+    val displayAnchor = liveStatus?.anchor?.takeIf { it.isNotBlank() } ?: room.anchor
+    val subtitle = listOf(
+        displayAnchor,
+        if (favoritesMode) {
+            val onlineText = if (liveStatus?.live == true && liveStatus.online > 0) " · ${formatOnline(liveStatus.online)}" else ""
+            "${room.site.uppercase()}$onlineText"
+        } else formatOnline(room.online),
+    )
         .filter { it.isNotBlank() }
         .joinToString(" / ")
     val shape = MaterialTheme.shapes.medium
     var focused by remember { mutableStateOf(false) }
-    // 遥控器：长按确认键或按菜单键 = 收藏 / 取消收藏（星星在卡片里，方向键移不到它上面）
-    var longPressHandled by remember { mutableStateOf(false) }
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .tvFocusScale(shape = shape)
-            .clip(shape)
-            .onFocusChanged { focused = it.isFocused || it.hasFocus }
-            .background(if (focused) Color(0xFF252525) else MaterialTheme.colorScheme.surface)
-            .onPreviewKeyEvent { event ->
-                val native = event.nativeKeyEvent
-                val isOk = native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER || native.keyCode == AndroidKeyEvent.KEYCODE_ENTER
-                when {
-                    native.keyCode == AndroidKeyEvent.KEYCODE_MENU -> {
-                        if (event.type == KeyEventType.KeyUp) onToggleFavorite()
-                        true
-                    }
-                    isOk && event.type == KeyEventType.KeyDown && native.repeatCount > 0 -> {
-                        if (!longPressHandled) {
-                            longPressHandled = true
-                            onToggleFavorite()
-                        }
-                        true
-                    }
-                    isOk && event.type == KeyEventType.KeyUp && longPressHandled -> {
-                        longPressHandled = false
-                        true // 长按松开不再当作点击进入直播间
-                    }
-                    else -> false
-                }
-            }
-            .clickable(onClick = onClick)
-            .focusable(),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = modifier.fillMaxWidth().tvFocusScale(shape).clip(shape)
+                .onFocusChanged { focused = it.isFocused }
+                .background(if (focused) Color(0xFF252525) else MaterialTheme.colorScheme.surface)
+                .clickable(onClick = onClick),
+        ) {
             Box(
                 modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                if (room.cover.isBlank()) {
+                if (displayCover.isBlank()) {
                     Text("直播", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     AsyncImage(
-                        model = room.cover,
+                        model = displayCover,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                if (liveStatus?.live == false) {
-                    Box(Modifier.fillMaxSize().background(Color(0x7A000000)))
-                }
-                liveStatus?.live?.let { isLive ->
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (isLive) Color(0xCC16A34A) else Color(0xCC3A3F45))
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            text = if (isLive) "● 直播中" else "未开播",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+                if (favoritesMode && liveStatus?.live != null) {
+                    val isLive = liveStatus.live == true
+                    Text(
+                        text = if (isLive) "● LIVE" else "未开播",
+                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                            .background(if (isLive) Color(0xCC16A34A) else Color(0xCC374151), RoundedCornerShape(50))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                } else if (phone && !favoritesMode) {
+                    Text("● 直播中", Modifier.align(Alignment.TopStart).padding(6.dp)
+                        .background(Color.Black.copy(alpha = 0.74f), RoundedCornerShape(50))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
             }
             Text(
-                text = room.title,
-                modifier = Modifier.padding(start = 12.dp, top = 10.dp, end = 12.dp),
+                text = displayTitle,
+                modifier = Modifier.padding(start = if (phone) 5.dp else 12.dp, top = if (phone) 6.dp else 10.dp, end = if (phone) 5.dp else 12.dp),
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 2,
-                minLines = 2,
+                minLines = if (phone) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Box(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(start = 12.dp, end = 62.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = if (phone) 34.dp else 50.dp)
+                    .padding(start = if (phone) 5.dp else 12.dp, end = if (phone) 45.dp else 62.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(
@@ -497,9 +441,9 @@ private fun PlatformLiveRoomCard(
         var starFocused by remember { mutableStateOf(false) }
         val starShape = MaterialTheme.shapes.small
         Box(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 4.dp).size(44.dp)
-                .tvFocusScale(starShape).clip(starShape)
-                .focusProperties { canFocus = false } // 只做标记；遥控器用长按确认 / 菜单键，手机可直接点
+            modifier = Modifier.align(Alignment.BottomEnd)
+                .padding(end = if (phone) 2.dp else 8.dp, bottom = if (phone) 0.dp else 4.dp).size(44.dp)
+                .tvFocusScale(starShape, focusedBorder = Color.White).clip(starShape)
                 .onFocusChanged { starFocused = it.isFocused }
                 .background(if (starFocused) MaterialTheme.colorScheme.primary else Color(0xCC101010))
                 .semantics { contentDescription = if (isFavorite) "取消收藏 ${room.title}" else "收藏 ${room.title}" }
@@ -526,8 +470,6 @@ private fun PlatformLiveLoadMoreCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // 和直播间卡片同样的结构和高度（16:9 区域 + 两行字）：加载后新房间正好填进这个位置，
-    // 光标移过去不需要任何滚动
     var focused by remember { mutableStateOf(false) }
     val shape = MaterialTheme.shapes.medium
     Column(
@@ -537,39 +479,13 @@ private fun PlatformLiveLoadMoreCard(
             .clip(shape)
             .onFocusChanged { focused = it.isFocused || it.hasFocus }
             .background(if (focused) Color(0xFF252525) else MaterialTheme.colorScheme.surface)
-            // 加载中也保持可点击：禁用会让卡片丢焦点，系统把焦点挪到别的房间并滚动页面（日志确认的跳动原因）。
-            // 重复点击由 ViewModel 忽略
-            .clickable(onClick = { if (!loading) onClick() })
-            .focusable(),
+            .clickable { if (!loading) onClick() }
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (loading) {
-                CircularProgressIndicator(modifier = Modifier.size(36.dp))
-            } else {
-                Text(text = "＋", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Text(
-            text = if (loading) "正在加载…" else "加载更多",
-            modifier = Modifier.padding(start = 12.dp, top = 10.dp, end = 12.dp),
-            style = MaterialTheme.typography.titleSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = text,
-            modifier = Modifier.padding(start = 12.dp, top = 3.dp, end = 12.dp, bottom = 12.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (loading) CircularProgressIndicator(modifier = Modifier.size(28.dp))
+        Text(text = if (loading) "正在加载" else text, style = MaterialTheme.typography.titleSmall)
     }
 }
 
@@ -580,6 +496,17 @@ private fun PlatformLivePlayerScreen(
     actions: TvBoxViewModel,
 ) {
     val room = state.platformLiveRooms.getOrNull(state.platformLiveRoomIndex)
+    val activity = LocalActivity.current
+    val mobile = state.useMobileLayout
+    // Keep the last good size through a reconnect or backend fallback, but not across rooms.
+    var detectedOrientation by remember(room?.site, room?.id) { mutableStateOf<PlatformLiveOrientation?>(null) }
+    var manualOrientation by remember(room?.site, room?.id) { mutableStateOf<PlatformLiveOrientation?>(null) }
+    val orientation = platformLiveOrientation(mobile, detectedOrientation, manualOrientation)
+    LaunchedEffect(activity, orientation, state.appSettingsLoaded) {
+        if (state.appSettingsLoaded && activity != null && activity.requestedOrientation != orientation.requested) {
+            activity.requestedOrientation = orientation.requested
+        }
+    }
     if (room == null) {
         PageSurface { padding ->
             ErrorState(
@@ -595,37 +522,46 @@ private fun PlatformLivePlayerScreen(
         return
     }
     KeepScreenOnWhileVisible()
-    FullscreenWhilePlayingPageVisible(LocalActivity.current)
+    FullscreenWhilePlayingPageVisible(activity)
     val stream = state.platformLiveStream?.takeIf { it.channelId == room.id }
     val context = androidx.compose.ui.platform.LocalContext.current
     val decoders = remember {
         VideoDecoders(state.appSettings.videoDecoderMode, state.appSettings.mp2AudioEnabled)
     }
-    val player = remember(room.id, stream?.activeCandidateIndex, stream?.url, stream?.headers) {
-        stream?.let { resolved ->
-            val dataSourceFactory = DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(20_000)
-                .setDefaultRequestProperties(resolved.headers)
+    val playbackPolicy = platformLivePlaybackPolicy(room.site)
+    val directControl = remember { DirectFlvControl() }
+    var directFailed by remember(room.site, room.id, stream) { mutableStateOf(false) }
+    var danmakuMenuOpen by remember { mutableStateOf(false) }
+    var directInfo by remember(room.site, room.id, stream) { mutableStateOf<PlaybackInfo?>(null) }
+    val directAspect = directInfo?.format?.let {
+        platformLiveDisplayAspect(it.width, it.height, it.pixelWidthHeightRatio)
+    }
+    val directFlv = !directFailed && stream?.activeCandidate?.supportsDirectFlv(room.site) == true
+    LaunchedEffect(directAspect) {
+        if (directAspect != null) detectedOrientation = platformLiveOrientationForAspect(directAspect)
+    }
+    val player = remember(room.site, room.id, stream?.activeCandidateIndex, stream?.url, stream?.protocol, stream?.headers, directFlv) {
+        stream?.takeUnless { directFlv }?.let { resolved ->
             ExoPlayer.Builder(context, decoders.renderers(context))
-                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setMediaSourceFactory(DefaultMediaSourceFactory(resolved.platformLiveDataSource()))
+                .apply { if (playbackPolicy != null) setLoadControl(playbackPolicy.loadControl()) }
                 .build()
                 .apply { playWhenReady = true }
         }
     }
     val diagnostics = rememberPlaybackDiagnostics(player, decoders, isLive = true)
+    val stutterTrace = remember(player) {
+        if (player != null && stream != null && (playbackPolicy != null || BuildConfig.DEBUG)) {
+            PlatformLiveStutterTrace(player, room.site, stream.activeCandidate.playbackFormat(), stream.activeCandidateIndex)
+        } else null
+    }
     val playerFocusRequester = remember { FocusRequester() }
     val session = rememberPlaybackSession()
-    BindPlaybackSession(session, player)
-    var playbackError by remember(stream?.url) { mutableStateOf<String?>(null) }
-    var playerState by remember(stream?.url) { mutableIntStateOf(Player.STATE_IDLE) }
+    BindPlaybackSession(session, player, onInterrupted = directControl::stop)
+    var playbackError by remember(player) { mutableStateOf<String?>(null) }
+    var playerState by remember(player) { mutableIntStateOf(Player.STATE_IDLE) }
     var badgeVisible by remember(room.id) { mutableStateOf(true) }
-    var badgeShowCount by remember(room.id) { mutableIntStateOf(0) }
-    val showBadge = {
-        badgeVisible = true
-        badgeShowCount++
-    }
+    var badgeInteraction by remember(room.site, room.id) { mutableIntStateOf(0) }
     var infoOpen by remember(room.id) { mutableStateOf(false) }
     var badgeFocused by remember(room.id) { mutableStateOf(false) }
     var requestInfoFocus by remember(room.id) { mutableStateOf(false) }
@@ -653,35 +589,50 @@ private fun PlatformLivePlayerScreen(
                     if (decoders.mp2.retryWithSystem(player, error)) return
                     playbackError = if (error.isVideoDecoderFailure()) "当前视频解码失败"
                         else error.localizedMessage ?: "平台直播播放失败"
-                    showBadge()
+                    badgeVisible = true
                     actions.recoverPlatformLiveChannel()
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     playerState = playbackState
                 }
+
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    val aspect = platformLiveDisplayAspect(videoSize.width, videoSize.height, videoSize.pixelWidthHeightRatio)
+                    if (aspect != null) detectedOrientation = platformLiveOrientationForAspect(aspect)
+                }
             }
+            stutterTrace?.attach()
             player.addListener(listener)
             onDispose {
+                stutterTrace?.detach()
                 player.removeListener(listener)
                 player.release()
             }
         }
     }
 
+    LaunchedEffect(stutterTrace, session.canPlay) {
+        if (stutterTrace == null || !session.canPlay) return@LaunchedEffect
+        while (true) {
+            delay(500L)
+            stutterTrace.sample()
+        }
+    }
+
     LaunchedEffect(player, stream?.url) {
         if (player == null || stream == null) return@LaunchedEffect
         playbackError = null
-        showBadge()
+        badgeVisible = true
         decoders.mp2.startStream()
         val mediaId = diagnostics?.newLiveAttempt().orEmpty()
-        player.setMediaItem(MediaItem.Builder().setMediaId(mediaId).setUri(stream.url).build())
+        player.setMediaSource(stream.platformLiveMediaSource(mediaId, playbackPolicy))
         player.prepare()
         session.preparePlayback(player)
     }
 
-    LaunchedEffect(player, badgeVisible, badgeShowCount, badgeFocused, infoOpen, requestInfoFocus) {
-        if (player == null || !badgeVisible || badgeFocused || infoOpen || requestInfoFocus) return@LaunchedEffect
+    LaunchedEffect(player, directFlv, badgeVisible, badgeFocused, infoOpen, requestInfoFocus, badgeInteraction) {
+        if ((player == null && !directFlv) || !badgeVisible || badgeFocused || infoOpen || requestInfoFocus) return@LaunchedEffect
         delay(PLATFORM_LIVE_BADGE_HIDE_DELAY_MS)
         badgeVisible = false
     }
@@ -691,17 +642,36 @@ private fun PlatformLivePlayerScreen(
         when (playerState) {
             Player.STATE_ENDED -> actions.recoverPlatformLiveChannel()
             Player.STATE_BUFFERING -> {
-                delay(8_000L)
-                if (player.playbackState == Player.STATE_BUFFERING) {
+                delay(playbackPolicy?.recoveryTimeoutMs ?: 8_000L)
+                if (session.canPlay && player.playWhenReady && player.playbackState == Player.STATE_BUFFERING) {
                     playbackError = "直播连接中断，正在重新获取播放地址"
-                    showBadge()
+                    badgeVisible = true
                     actions.recoverPlatformLiveChannel()
                 }
             }
         }
     }
 
-    var danmakuSettingsVisible by remember { mutableStateOf(false) }
+    // Some Kuaishou responses keep downloading but stall after a single decoded frame.
+    // A READY/BUFFERING oscillation must not reset the watchdog on every state transition.
+    LaunchedEffect(player, session.canPlay) {
+        if (player == null || stream == null || room.site != "kuaishou" || !session.canPlay) return@LaunchedEffect
+        var rendered = 0
+        var stagnant = 0
+        while (session.canPlay) {
+            delay(1_000)
+            val counters = player.videoDecoderCounters ?: continue
+            counters.ensureUpdated()
+            val count = counters.renderedOutputBufferCount
+            stagnant = if (count == rendered && count > 0 && player.playWhenReady) stagnant + 1 else 0
+            rendered = count
+            if (stagnant >= 8) {
+                actions.stopStalledKuaishou(stream)
+                break
+            }
+        }
+    }
+
     LaunchedEffect(room.id) { playerFocusRequester.requestFocus() }
 
     Box(
@@ -709,11 +679,11 @@ private fun PlatformLivePlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(playerFocusRequester)
-            .pointerInput(room.id) { detectTapGestures { badgeVisible = true } }
+            .pointerInput(room.site, room.id) {
+                detectTapGestures { badgeVisible = true; badgeInteraction++ }
+            }
             .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyUp) {
-                    return@onPreviewKeyEvent event.nativeKeyEvent.keyCode in PLATFORM_LIVE_PLAYER_KEYS
-                }
+                if (event.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
                 when (event.nativeKeyEvent.keyCode) {
                     AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
                         actions.playPreviousPlatformLiveRoom()
@@ -723,24 +693,21 @@ private fun PlatformLivePlayerScreen(
                         actions.playNextPlatformLiveRoom()
                         true
                     }
-                    // 上下键换 CDN 线路
                     AndroidKeyEvent.KEYCODE_DPAD_UP -> {
                         actions.switchPlatformLiveCandidate(-1)
-                        showBadge()
+                        badgeVisible = true
                         true
                     }
                     AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
                         actions.switchPlatformLiveCandidate(1)
-                        showBadge()
+                        badgeVisible = true
                         true
                     }
                     AndroidKeyEvent.KEYCODE_MENU -> {
                         if (supportsLiveDanmaku(room.site)) {
-                            danmakuSettingsVisible = true
+                            danmakuMenuOpen = true
                             true
-                        } else {
-                            false
-                        }
+                        } else false
                     }
                     AndroidKeyEvent.KEYCODE_DPAD_CENTER,
                     AndroidKeyEvent.KEYCODE_ENTER,
@@ -750,12 +717,12 @@ private fun PlatformLivePlayerScreen(
                         if (confirm && badgeFocused && !session.interrupted && state.platformLiveError == null) {
                             return@onPreviewKeyEvent false
                         }
-                        if (session.interrupted && player != null) {
+                        if (session.interrupted && (player != null || directFlv)) {
                             session.play(player)
                             actions.reconnectPlatformLiveChannel()
                         } else if (state.platformLiveError != null) actions.reconnectPlatformLiveChannel()
                         else if (confirm) requestInfoFocus = true
-                        showBadge()
+                        badgeVisible = true
                         true
                     }
                     else -> false
@@ -763,7 +730,18 @@ private fun PlatformLivePlayerScreen(
             }
             .focusable(),
     ) {
-        if (player != null) {
+        if (directFlv) {
+            DirectFlvVideo(
+                stream, decoders.mode, directControl, session.canPlay, directAspect ?: 0f,
+                modifier = Modifier.fillMaxSize(),
+                onInterrupted = session::interrupt,
+                onReport = { directInfo = it },
+                onFallback = { directFailed = true; directInfo = null; badgeVisible = true },
+            )
+            if (session.canPlay && directInfo?.firstFrameMs == null) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            }
+        } else if (player != null) {
             AndroidView(
                 factory = { viewContext ->
                     PlayerView(viewContext).apply {
@@ -778,6 +756,8 @@ private fun PlatformLivePlayerScreen(
                 update = { it.player = player },
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+        if (supportsLiveDanmaku(room.site)) {
             LiveDanmakuOverlay(
                 site = room.site,
                 roomId = room.roomId,
@@ -785,47 +765,51 @@ private fun PlatformLivePlayerScreen(
                 fontSizeSp = state.appSettings.danmakuFontSizeSp,
                 alphaPercent = state.appSettings.danmakuAlphaPercent,
                 areaPercent = state.appSettings.danmakuAreaPercent,
-                serviceUrl = state.appSettings.platformLiveServiceUrl.trim()
-                    .ifBlank { com.tvbox.app.BuildConfig.PLATFORM_LIVE_SERVICE_URL },
+                serviceUrl = state.appSettings.platformLiveServiceUrl.trim().ifBlank { BuildConfig.PLATFORM_LIVE_SERVICE_URL.trim() },
+                modifier = Modifier.fillMaxSize(),
             )
         }
-        if (danmakuSettingsVisible) {
+        if (danmakuMenuOpen) {
             DanmakuSettingsDialog(
                 settings = state.appSettings,
                 onUpdate = { enabled, fontSize, alpha, area ->
                     actions.updateDanmakuSettings(enabled, fontSize, alpha, area)
                 },
-                onDismiss = {
-                    danmakuSettingsVisible = false
-                    runCatching { playerFocusRequester.requestFocus() }
-                },
+                onDismiss = { danmakuMenuOpen = false },
             )
         }
-        if (session.interrupted && player != null) {
+        if (session.interrupted && (player != null || directFlv)) {
             ControlButton("继续播放", {
                 session.play(player)
                 actions.reconnectPlatformLiveChannel()
             }, Modifier.align(Alignment.Center))
+        } else if (state.platformLiveError != null && stream == null && !state.platformLiveResolving) {
+            ControlButton("重新播放", actions::reconnectPlatformLiveChannel, Modifier.align(Alignment.Center))
         }
         if (badgeVisible || state.platformLiveResolving || state.platformLiveError != null) {
             PlatformLivePlayerBadge(
                 room = room,
                 stream = stream,
                 error = state.platformLiveError ?: playbackError,
-                danmakuEnabled = if (supportsLiveDanmaku(room.site)) {
-                    state.appSettings.platformLiveDanmakuEnabled
-                } else {
-                    null
-                },
                 onPlaybackInfo = { infoOpen = true },
                 infoModifier = Modifier.focusRequester(infoFocus).onFocusChanged { badgeFocused = it.hasFocus },
+                mobileOrientationLabel = if (!mobile) null
+                    else if (orientation == PlatformLiveOrientation.Portrait) "切换横屏" else "切换竖屏",
+                onToggleOrientation = {
+                    manualOrientation = orientation.opposite()
+                    badgeInteraction++
+                },
+                onAutoOrientation = if (mobile && manualOrientation != null) ({
+                    manualOrientation = null
+                    badgeInteraction++
+                }) else null,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(28.dp),
+                    .padding(if (mobile) 16.dp else 28.dp),
             )
         }
         if (infoOpen) {
-            PlaybackInfoDialog(diagnostics, decoders.mode) {
+            PlaybackInfoDialog(diagnostics, decoders.mode, directInfo = directInfo.takeIf { directFlv }) {
                 infoOpen = false
                 badgeVisible = true
                 requestInfoFocus = true
@@ -849,9 +833,11 @@ private fun PlatformLivePlayerBadge(
     room: PlatformLiveRoom,
     stream: ResolvedPlatformLiveStream?,
     error: String?,
-    danmakuEnabled: Boolean? = null,
     onPlaybackInfo: () -> Unit,
     infoModifier: Modifier,
+    mobileOrientationLabel: String?,
+    onToggleOrientation: () -> Unit,
+    onAutoOrientation: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -868,31 +854,15 @@ private fun PlatformLivePlayerBadge(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        // 主播名单独一行，解析出播放地址后也一直显示
-        val anchor = stream?.anchor?.takeIf { it.isNotBlank() } ?: room.anchor
-        if (anchor.isNotBlank()) {
-            Text(
-                text = "主播：$anchor",
-                modifier = Modifier.padding(top = 2.dp),
-                color = Color.White,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        stream?.let {
-            val danmakuHint = danmakuEnabled?.let { on ->
-                if (on) " / 弹幕：开（菜单键）" else " / 弹幕：关（菜单键）"
-            }.orEmpty()
-            Text(
-                text = "${it.quality} / ${it.protocol.uppercase()} / ${it.activeCandidate.cdn} ${it.activeCandidateIndex + 1}/${it.candidates.size}$danmakuHint",
-                modifier = Modifier.padding(top = 2.dp),
-                color = Color.LightGray,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = stream?.let {
+                "${it.quality} / ${it.protocol.uppercase()} / ${it.activeCandidate.cdn} ${it.activeCandidateIndex + 1}/${it.candidates.size}"
+            } ?: room.anchor,
+            color = Color.LightGray,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         if (error != null) {
             Text(
                 text = error,
@@ -902,7 +872,19 @@ private fun PlatformLivePlayerBadge(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        ControlButton("播放信息", onPlaybackInfo, infoModifier.padding(top = 4.dp))
+        if (mobileOrientationLabel == null) {
+            ControlButton("播放信息", onPlaybackInfo, infoModifier.padding(top = 4.dp))
+        } else {
+            FlowRow(
+                modifier = Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                ControlButton("播放信息", onPlaybackInfo, infoModifier)
+                ControlButton(mobileOrientationLabel, onToggleOrientation)
+                if (onAutoOrientation != null) ControlButton("恢复自动", onAutoOrientation)
+            }
+        }
     }
 }
 
@@ -914,32 +896,5 @@ private fun formatOnline(value: Int): String {
     }
 }
 
-private const val PLATFORM_LIVE_BADGE_HIDE_DELAY_MS = 4_000L
+private const val PLATFORM_LIVE_BADGE_HIDE_DELAY_MS = 2_000L
 
-/** B站登录状态一行字：账号、Cookie 是否有效、到期日。 */
-@Composable
-internal fun bilibiliLoginStatusLine(login: BilibiliLoginStatus?, error: String?): Pair<String, Color> {
-    val ok = MaterialTheme.colorScheme.primary
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val bad = MaterialTheme.colorScheme.error
-    val expiry = login?.expiresAt?.takeIf { it.isNotBlank() }?.let { " · 有效期至 $it" }.orEmpty()
-    return when {
-        error != null -> "无法查询登录状态：$error" to bad
-        login == null -> "正在检查 B站登录…" to muted
-        login.loggedIn && login.verified -> "✓ 已登录：${login.name.ifBlank { "B站账号" }} · Cookie 有效$expiry" to ok
-        login.loggedIn -> "已保存登录，暂时无法向 B站确认是否有效$expiry" to muted
-        login.expired -> "✗ 登录已失效（Cookie 过期），只能看超清" to bad
-        else -> "未登录 · 只能看超清 720p" to muted
-    }
-}
-
-private fun supportsLiveDanmaku(site: String): Boolean =
-    site.lowercase() in setOf("douyu", "bilibili", "huya", "xhs")
-
-private val PLATFORM_LIVE_PLAYER_KEYS = setOf(
-    AndroidKeyEvent.KEYCODE_DPAD_LEFT,
-    AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
-    AndroidKeyEvent.KEYCODE_DPAD_UP,
-    AndroidKeyEvent.KEYCODE_DPAD_DOWN,
-    AndroidKeyEvent.KEYCODE_MENU,
-)

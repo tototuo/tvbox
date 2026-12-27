@@ -45,8 +45,7 @@ import com.tvbox.app.data.DefaultMovieRepository
 import com.tvbox.app.data.homePageCache
 import com.tvbox.app.data.DefaultPlatformLiveRepository
 import com.tvbox.app.data.DeviceBilibiliSession
-import com.tvbox.app.data.DevicePlatformLiveResolver
-import com.tvbox.app.data.PublicRoomPlayer
+import com.tvbox.app.data.ForkPlatformLiveRepository
 import com.tvbox.app.data.SharedBilibiliCookieStore
 import com.tvbox.app.data.DefaultLiveRepository
 import com.tvbox.app.data.createTvSubscriptionCache
@@ -542,14 +541,19 @@ private class TvBoxViewModelFactory(
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         val appContext = activity.applicationContext
         val bilibiliSession = DeviceBilibiliSession(SharedBilibiliCookieStore(appContext))
+        val settingsPrefs = appContext.getSharedPreferences("app_settings", android.content.Context.MODE_PRIVATE)
         return TvBoxViewModel(
             repository = DefaultMovieRepository(homePageCache = homePageCache(appContext)),
             doubanHotRepository = DefaultDoubanHotRepository(
                 cache = SharedDoubanHotCache(appContext),
             ),
-            platformLiveRepository = DefaultPlatformLiveRepository(
+            platformLiveRepository = ForkPlatformLiveRepository(
+                deviceDelegate = DefaultPlatformLiveRepository(appContext),
                 bilibiliSession = bilibiliSession,
-                deviceResolver = DevicePlatformLiveResolver(publicPlayer = PublicRoomPlayer(appContext)::lookup),
+                serviceUrlProvider = {
+                    settingsPrefs.getString("platform_live_service_url", "").orEmpty().trim()
+                        .ifBlank { BuildConfig.PLATFORM_LIVE_SERVICE_URL.trim() }
+                },
             ),
             appUpdateRepository = DefaultAppUpdateRepository(activity.applicationContext),
             videoSourceCatalogRepository = videoSourceCatalogRepository(activity.applicationContext),
@@ -560,6 +564,7 @@ private class TvBoxViewModelFactory(
             // 历史同步到 Android TV 主屏「接下来播放」
             historyRepository = WatchNextHistoryRepository(activity.applicationContext, SharedHistoryRepository(activity.applicationContext)),
             platformLiveFavoritesRepository = SharedPlatformLiveFavoritesRepository(activity.applicationContext),
+            defaultAiApiKey = BuildConfig.AI_API_KEY,
             localTvFileReader = LocalTvSourceFileReader(activity.applicationContext)::read,
         ) as T
     }

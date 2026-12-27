@@ -1045,10 +1045,10 @@ class TvBoxBrowseRecoveryTest {
         val liveCategory = PlatformLiveCategory("category", "Category", parent.id, parent.name, "")
         val requests = mutableListOf<Int>()
         val live = object : PlatformLiveRepository by DefaultPlatformLiveRepository() {
-            override suspend fun getCategoryTree(serviceUrl: String, site: String) =
+            override suspend fun getCategoryTree(site: String) =
                 PlatformLiveCategoryTree(listOf(parent), listOf(liveCategory))
 
-            override suspend fun getRooms(serviceUrl: String, site: String, categoryId: String, page: Int): PlatformLiveRoomsPage {
+            override suspend fun getRooms(site: String, categoryId: String, page: Int): PlatformLiveRoomsPage {
                 requests += page
                 if (requests.size == 2) throw IOException("Page failed")
                 val room = PlatformLiveRoom("$page", site, "$page", "Room $page", "", "", 0, categoryId, "")
@@ -1083,10 +1083,10 @@ class TvBoxBrowseRecoveryTest {
         val category = PlatformLiveCategory("arena", "Arena", parent.id, parent.name, "")
         val requests = mutableListOf<Int>()
         val live = object : PlatformLiveRepository by DefaultPlatformLiveRepository() {
-            override suspend fun getCategoryTree(serviceUrl: String, site: String) =
+            override suspend fun getCategoryTree(site: String) =
                 PlatformLiveCategoryTree(listOf(parent), listOf(category))
 
-            override suspend fun getRooms(serviceUrl: String, site: String, categoryId: String, page: Int): PlatformLiveRoomsPage {
+            override suspend fun getRooms(site: String, categoryId: String, page: Int): PlatformLiveRoomsPage {
                 requests += page
                 assertEquals(category.id, categoryId)
                 val anchor = if (page == 3) "VideoFox" else "Host $page"
@@ -1126,19 +1126,18 @@ class TvBoxBrowseRecoveryTest {
         val secondChild = PlatformLiveCategory("other-child", "Other child", another.id, another.name, "")
         val requests = mutableListOf<Pair<String, String>>()
         val live = object : PlatformLiveRepository by DefaultPlatformLiveRepository() {
-            override suspend fun getSites(serviceUrl: String) = sites
+            override suspend fun getSites() = sites
 
-            override suspend fun getCategoryTree(serviceUrl: String, site: String) =
+            override suspend fun getCategoryTree(site: String) =
                 PlatformLiveCategoryTree(listOf(empty, initial, another), listOf(start, firstChild, secondChild))
 
-            override suspend fun getRooms(serviceUrl: String, site: String, categoryId: String, page: Int): PlatformLiveRoomsPage {
+            override suspend fun getRooms(site: String, categoryId: String, page: Int): PlatformLiveRoomsPage {
                 requests += site to categoryId
                 val room = PlatformLiveRoom("$site:$categoryId", site, "room", "Room", "Anchor", "", 0, categoryId, "")
                 return PlatformLiveRoomsPage(page, page, listOf(room))
             }
 
             override suspend fun resolve(
-                serviceUrl: String,
                 room: PlatformLiveRoom,
                 forceRefresh: Boolean,
             ): ResolvedPlatformLiveStream = awaitCancellation()
@@ -1487,8 +1486,6 @@ class TvBoxBrowseRecoveryTest {
                     override suspend fun getFavorites() = emptyList<PlatformLiveRoom>()
                     override suspend fun toggleFavorite(room: PlatformLiveRoom) = listOf(room)
                 },
-                defaultAiApiKey = "",
-                platformLiveServiceUrl = "https://test.invalid/",
                 localTvFileReader = localTvFileReader,
                 phoneSearchHostProvider = { "127.0.0.1" },
                 titleSuggestionRepository = titleSuggestions,

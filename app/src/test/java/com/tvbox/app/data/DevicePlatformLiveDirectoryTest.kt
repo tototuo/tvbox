@@ -9,7 +9,9 @@ import org.junit.Test
 
 class DevicePlatformLiveDirectoryTest {
     @Test fun fiveEntrancesDoNotNeedNetworkOrServiceConfiguration() = runBlocking {
-        assertEquals(listOf("douyu", "huya", "bilibili", "douyin", "kuaishou"), builtinLiveSites.map { it.id })
+        val never = DevicePlatformLiveDirectory { _, _ -> error("Unexpected request") }
+        val repo = DefaultPlatformLiveRepository(DevicePlatformLiveResolver { _, _ -> error("Unexpected request") }, never)
+        assertEquals(listOf("douyu", "huya", "bilibili", "douyin", "kuaishou"), repo.getSites().map { it.id })
     }
 
     @Test fun fiveDirectoriesUseTheirOwnPublicPlatformAndPreserveRoomIdentity() = runBlocking {
