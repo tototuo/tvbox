@@ -1,5 +1,6 @@
 ﻿package com.tvbox.app.ui
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -42,6 +44,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -53,6 +58,7 @@ import com.tvbox.app.domain.PlatformLiveParentCategory
 import com.tvbox.app.domain.PlatformLiveSite
 import com.tvbox.app.domain.TvTheme
 import com.tvbox.app.ui.components.PageSurface
+import com.tvbox.app.ui.components.ShortcutKeyLabel
 import com.tvbox.app.ui.theme.TvColors
 
 @Composable
@@ -134,7 +140,25 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
         return
     }
     PageSurface { padding ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize().padding(padding).onKeyEvent { event ->
+                val digit = when (event.nativeKeyEvent.keyCode) {
+                    in AndroidKeyEvent.KEYCODE_0..AndroidKeyEvent.KEYCODE_9 ->
+                        event.nativeKeyEvent.keyCode - AndroidKeyEvent.KEYCODE_0
+                    in AndroidKeyEvent.KEYCODE_NUMPAD_0..AndroidKeyEvent.KEYCODE_NUMPAD_9 ->
+                        event.nativeKeyEvent.keyCode - AndroidKeyEvent.KEYCODE_NUMPAD_0
+                    else -> return@onKeyEvent false
+                }
+                if (digit == 0) {
+                    if (event.type == KeyEventType.KeyUp) onFavorites()
+                    true
+                } else {
+                    val target = state.platformLiveSites.getOrNull(digit - 1) ?: return@onKeyEvent false
+                    if (event.type == KeyEventType.KeyUp) onSite(target)
+                    true
+                }
+            },
+        ) {
             val usePlatformRail = cinema && maxWidth >= 620.dp
             Row(Modifier.fillMaxSize()) {
                 if (usePlatformRail) {
@@ -249,12 +273,13 @@ private fun PlatformLiveSiteRail(
         contentPadding = PaddingValues(9.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        items(state.platformLiveSites, key = { it.id }) { site ->
+        itemsIndexed(state.platformLiveSites, key = { _, site -> site.id }) { index, site ->
             PlatformLiveOption(
                 text = site.name,
                 selected = !favorites && site.id == state.platformLiveSelectedSite?.id,
                 modifier = Modifier.fillMaxWidth(),
                 leading = true,
+                shortcutKey = (index + 1).takeIf { it <= 9 },
                 onClick = { onSite(site) },
             )
         }
@@ -275,11 +300,12 @@ private fun PlatformLiveSiteTabs(state: TvBoxUiState, favorites: Boolean, onSite
         contentPadding = PaddingValues(horizontal = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(state.platformLiveSites, key = { it.id }) { site ->
+        itemsIndexed(state.platformLiveSites, key = { _, site -> site.id }) { index, site ->
             PlatformLiveOption(
                 text = site.name,
                 selected = !favorites && site.id == state.platformLiveSelectedSite?.id,
                 platform = true,
+                shortcutKey = (index + 1).takeIf { it <= 9 },
                 onClick = { onSite(site) },
             )
         }
@@ -300,6 +326,7 @@ private fun PlatformLiveFavoriteOption(
         selected = selected,
         modifier = if (inRail) modifier.fillMaxWidth() else modifier,
         leading = inRail,
+        shortcutKey = 0,
         onClick = onClick,
     )
 }
@@ -430,6 +457,7 @@ private fun PlatformLiveOption(
     platform: Boolean = false,
     leading: Boolean = false,
     quiet: Boolean = false,
+    shortcutKey: Int? = null,
 ) {
     val shape = RoundedCornerShape(7.dp)
     var focused by remember { mutableStateOf(false) }
@@ -461,18 +489,26 @@ private fun PlatformLiveOption(
         horizontalAlignment = if (leading) Alignment.Start else Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            text,
+        Row(
             modifier = Modifier.padding(horizontal = when {
                 platform -> 15.dp
                 quiet -> 6.dp
                 else -> 12.dp
             }, vertical = if (quiet) 5.dp else 8.dp),
-            color = color,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1,
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text,
+                color = color,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+            )
+            if (shortcutKey != null) {
+                ShortcutKeyLabel(shortcutKey)
+            }
+        }
         if (platform) {
             Box(Modifier.width(34.dp).height(2.dp).background(if (selected) TvColors.Accent else Color.Transparent))
         }
