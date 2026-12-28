@@ -153,6 +153,7 @@ class BilibiliShortVideo(ShortVideoProvider):
                     "xsecToken": f"{aid}:{cid}",
                     "title": str(entry.get("title") or "").strip(),
                     "author": str(owner.get("name") or "").strip(),
+                    "authorId": str(owner.get("mid") or "").strip(),
                     "cover": cover,
                     "likes": _format_count(stat.get("like")),
                 }
@@ -508,6 +509,7 @@ class BilibiliShortVideo(ShortVideoProvider):
                     "xsecToken": f"{oid}:{cid}" if (oid and cid) else "",
                     "title": str(entry.get("title") or "").strip(),
                     "author": str(entry.get("author_name") or "").strip(),
+                    "authorId": str(entry.get("author_mid") or "").strip(),
                     "cover": cover,
                     "likes": _format_time(entry.get("view_at")),
                 }
@@ -517,3 +519,52 @@ class BilibiliShortVideo(ShortVideoProvider):
         next_view_at = int(cur.get("view_at") or 0)
         next_cursor = f"{next_max}:{next_view_at}" if (raw_list and next_max > 0 and next_view_at > 0) else ""
         return {"items": items, "cursor": next_cursor}
+
+    def author_videos(self, author_id: str, cursor: str = "") -> dict[str, Any]:
+        """拉取指定 UP 主投稿视频列表（按最新发布排序）。"""
+        mid = author_id.strip()
+        if not mid.isdigit():
+            raise PlatformResolverError("缺少有效的 B站 UP 主 ID")
+        try:
+            page = max(1, int(cursor)) if cursor.strip() else 1
+        except ValueError:
+            page = 1
+        from bilibili_resolver import BilibiliResolver  # noqa: PLC0415
+
+        signer = BilibiliResolver(cookie=self._cookie(), timeout_seconds=self.timeout_seconds)
+        signed = signer._wbi_signed_params(  # noqa: SLF001
+            {"mid": mid, "ps": "20", "pn": str(page), "order": "pubdate"}
+        )
+        payload = self._get_json(
+            "https://api.bilibili.com/x/space/wbi/arc/search",
+            params=signed,
+            referer=f"https://space.bilibili.com/{mid}/video",
+        )
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        list_obj = data.get("list") if isinstance(data.get("list"), dict) else {}
+        vlist = list_obj.get("vlist") if isinstance(list_obj.get("vlist"), list) else []
+        items: list[dict[str, str]] = []
+        for entry in vlist:
+            if not isinstance(entry, dict):
+                continue
+            bvid = str(entry.get("bvid") or "").strip()
+            if not bvid:
+                continue
+            cover = str(entry.get("pic") or "").strip()
+            if cover.startswith("//"):
+                cover = "https:" + cover
+            items.append(
+                {
+                    "id": bvid,
+                    "xsecToken": "",
+                    "title": str(entry.get("title") or "").strip(),
+                    "author": str(entry.get("author") or "").strip(),
+                    "authorId": mid,
+                    "cover": cover,
+                    "likes": _format_count(entry.get("play")),
+                }
+            )
+        page_info = data.get("page") if isinstance(data.get("page"), dict) else {}
+        total_count = int(page_info.get("count") or 0)
+        has_more = bool(vlist) and (page * 20 < total_count)
+        return {"items": items, "cursor": str(page + 1) if has_more else ""}

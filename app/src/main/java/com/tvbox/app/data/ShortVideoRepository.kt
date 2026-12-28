@@ -27,6 +27,8 @@ interface ShortVideoRepository {
     suspend fun danmaku(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform): List<ShortVideoDanmakuItem> = emptyList()
     /** 拉取账号观看历史列表（平台不支持时返回空页）。 */
     suspend fun historyList(serviceUrl: String, cursor: String, platform: ShortVideoPlatform): ShortVideoPage = ShortVideoPage()
+    /** 拉取指定作者的主页视频列表（平台不支持时返回空页）。 */
+    suspend fun authorVideos(serviceUrl: String, authorId: String, cursor: String, platform: ShortVideoPlatform): ShortVideoPage = ShortVideoPage()
 }
 
 @Serializable
@@ -51,6 +53,7 @@ data class ShortVideoItem(
     val xsecToken: String = "",
     val title: String = "",
     val author: String = "",
+    val authorId: String = "",
     val cover: String = "",
     val likes: String = "",
 )
@@ -137,6 +140,16 @@ class DefaultShortVideoRepository : ShortVideoRepository {
 
     override suspend fun feed(serviceUrl: String, cursor: String, platform: ShortVideoPlatform): ShortVideoPage =
         json.decodeFromString(get(serviceUrl, "v1/${platform.id}/feed?cursor=${encode(cursor)}"))
+
+    override suspend fun authorVideos(
+        serviceUrl: String,
+        authorId: String,
+        cursor: String,
+        platform: ShortVideoPlatform,
+    ): ShortVideoPage =
+        json.decodeFromString(
+            get(serviceUrl, "v1/${platform.id}/author/videos?authorId=${encode(authorId)}&cursor=${encode(cursor)}"),
+        )
 
     override suspend fun play(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform): ShortVideoPlay =
         json.decodeFromString(get(serviceUrl, "v1/${platform.id}/video?id=${encode(item.id)}&token=${encode(item.xsecToken)}"))

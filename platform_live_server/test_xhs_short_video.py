@@ -6,6 +6,7 @@ from xhs_short_video import (
     INTERACT_APIS,
     XhsShortVideo,
     extract_xhs_error,
+    parse_author_note_item,
     parse_comment,
     parse_feed_item,
     parse_interact,
@@ -17,15 +18,37 @@ class XhsParsingTest(unittest.TestCase):
     def test_feed_item_keeps_only_video_notes(self):
         video = {
             "id": "n1", "xsec_token": "tok", "model_type": "note",
-            "note_card": {"type": "video", "display_title": "标题", "user": {"nickname": "作者"},
+            "note_card": {"type": "video", "display_title": "标题", "user": {"nickname": "作者", "user_id": "u1"},
                           "cover": {"url_default": "http://c/1.jpg"}, "interact_info": {"liked_count": "12"}},
         }
         image = {"id": "n2", "note_card": {"type": "normal", "display_title": "图文"}}
         self.assertEqual(parse_feed_item(video), {
-            "id": "n1", "xsecToken": "tok", "title": "标题", "author": "作者", "cover": "http://c/1.jpg", "likes": "12",
+            "id": "n1", "xsecToken": "tok", "title": "标题", "author": "作者", "authorId": "u1", "cover": "http://c/1.jpg", "likes": "12",
         })
         self.assertIsNone(parse_feed_item(image))
         self.assertIsNone(parse_feed_item({"model_type": "ads"}))
+
+    def test_author_note_item_keeps_only_playable_videos(self):
+        video_note = {
+            "note_id": "6b27b194000000000a03deab",
+            "xsec_token": "xt",
+            "type": "video",
+            "display_title": "作品1",
+            "user": {"nickname": "博主", "user_id": "u9"},
+            "cover": {"url_default": "http://c/a.jpg"},
+            "interact_info": {"liked_count": "99"},
+        }
+        self.assertEqual(parse_author_note_item(video_note), {
+            "id": "6b27b194000000000a03deab",
+            "xsecToken": "xt",
+            "title": "作品1",
+            "author": "博主",
+            "authorId": "u9",
+            "cover": "http://c/a.jpg",
+            "likes": "99",
+        })
+        self.assertIsNone(parse_author_note_item({**video_note, "type": "normal"}))
+        self.assertIsNone(parse_author_note_item({**video_note, "note_id": "6b32085e00000002120314ca"}))
 
     def test_feed_item_filters_web_restricted_note_ids(self):
         restricted = {

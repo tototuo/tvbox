@@ -28,6 +28,7 @@ data class AppSettings(
     val videoDecoderMode: VideoDecoderMode = VideoDecoderMode.Auto,
     val mp2AudioEnabled: Boolean = true,
     val preferIpv4Dns: Boolean = false,
+    val shortVideoAutoNext: Boolean = true,
     val showPlaybackClock: Boolean = true,
     val showPlaybackProgressLine: Boolean = true,
     val videoScaleMode: VideoScaleMode = VideoScaleMode.Fit,

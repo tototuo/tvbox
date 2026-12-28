@@ -179,6 +179,31 @@ class XhsShortVideo(ShortVideoProvider):
                     break
             return {"items": items, "cursor": json.dumps(state)}
 
+    def author_videos(self, author_id: str, cursor: str = "") -> dict[str, object]:
+        """拉取指定小红书博主的视频笔记列表。"""
+        uid = author_id.strip()
+        if not uid:
+            raise PlatformResolverError("缺少小红书作者 ID")
+        with self._lock:
+            apis = self._ensure_apis()
+            next_cursor = cursor.strip()
+            items: list[dict] = []
+            for _ in range(3):
+                ok, msg, res = apis.get_user_note_info(uid, next_cursor)
+                if not ok:
+                    raise PlatformResolverError(f"小红书作者视频获取失败：{extract_xhs_error(msg, res)}")
+                data = (res or {}).get("data") or {}
+                notes = data.get("notes") or []
+                for note in notes:
+                    parsed = parse_author_note_item(note, uid)
+                    if parsed:
+                        items.append(parsed)
+                has_more = bool(data.get("has_more"))
+                next_cursor = str(data.get("cursor") or "") if has_more else ""
+                if len(items) >= 8 or not has_more or not next_cursor:
+                    break
+            return {"items": items, "cursor": next_cursor}
+
     def video(self, note_id: str, xsec_token: str) -> dict[str, object]:
         with self._lock:
             apis = self._ensure_apis()
@@ -320,8 +345,29 @@ def parse_feed_item(item: dict) -> dict | None:
         "xsecToken": str(item.get("xsec_token") or ""),
         "title": str(card.get("display_title") or ""),
         "author": str(user.get("nickname") or user.get("nick_name") or ""),
+        "authorId": str(user.get("user_id") or ""),
         "cover": str(cover.get("url_default") or cover.get("url") or ""),
         "likes": str((card.get("interact_info") or {}).get("liked_count") or ""),
+    }
+
+
+def parse_author_note_item(note: dict, fallback_uid: str = "") -> dict | None:
+    """博主主页的一项笔记 → 视频笔记摘要；图文笔记或 Web 端受限笔记返回 None。"""
+    if not isinstance(note, dict) or note.get("type") != "video":
+        return None
+    note_id = str(note.get("note_id") or note.get("id") or "")
+    if not note_id or is_web_restricted_note_id(note_id):
+        return None
+    user = note.get("user") or {}
+    cover = note.get("cover") or {}
+    return {
+        "id": note_id,
+        "xsecToken": str(note.get("xsec_token") or ""),
+        "title": str(note.get("display_title") or ""),
+        "author": str(user.get("nickname") or user.get("nick_name") or ""),
+        "authorId": str(user.get("user_id") or fallback_uid or ""),
+        "cover": str(cover.get("url_default") or cover.get("url") or ""),
+        "likes": str((note.get("interact_info") or {}).get("liked_count") or ""),
     }
 
 

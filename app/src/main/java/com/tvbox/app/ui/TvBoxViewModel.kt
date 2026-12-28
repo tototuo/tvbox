@@ -284,6 +284,8 @@ data class TvBoxUiState(
     val shortVideoLoading: Boolean = false,
     val shortVideoError: String? = null,
     val shortVideoPlay: ShortVideoPlay? = null, // 当前这条的播放地址
+    val shortVideoPrefetchPlay: ShortVideoPlay? = null, // 下一条预取好的播放地址（用于后台磁盘预缓存首段流）
+    val shortVideoAuthorMode: ShortVideoAuthorMode? = null, // 非空表示正在浏览某位作者的主页视频流
     val shortVideoDanmaku: List<ShortVideoDanmakuItem> = emptyList(), // 当前视频时间轴弹幕（支持平台）
     // 右侧评论区（蓝键打开，返回键关闭）
     val shortVideoCommentsVisible: Boolean = false,
@@ -451,6 +453,7 @@ class TvBoxViewModel(
     private var shortVideoCommentsJob: Job? = null
     private var shortVideoDanmakuJob: Job? = null
     private var shortVideoHistoryJob: Job? = null
+    private var savedShortVideoFeed: SavedShortVideoFeed? = null
     private val shortVideoPlayCache = mutableMapOf<String, ShortVideoPlay>() // 笔记 id → 播放地址（预取下一条）
     private val historyWriteMutex = Mutex()
     private var aiJob: Job? = null
@@ -859,6 +862,7 @@ class TvBoxViewModel(
         shortVideoDanmakuJob?.cancel()
         shortVideoHistoryJob?.cancel()
         shortVideoPlayCache.clear()
+        savedShortVideoFeed = null
         _state.update {
             it.copy(
                 shortVideoSourceSelected = true,
@@ -867,6 +871,8 @@ class TvBoxViewModel(
                 shortVideoIndex = 0,
                 shortVideoCursor = "",
                 shortVideoPlay = null,
+                shortVideoPrefetchPlay = null,
+                shortVideoAuthorMode = null,
                 shortVideoDanmaku = emptyList(),
                 shortVideoError = null,
                 shortVideoCommentsVisible = false,
@@ -900,11 +906,21 @@ class TvBoxViewModel(
 
     fun loadMoreShortVideos() {
         if (shortVideoFeedJob?.isActive == true) return
+        val current = _state.value
         val serviceUrl = effectivePlatformLiveServiceUrl
-        val platform = _state.value.shortVideoPlatform
+        val platform = current.shortVideoPlatform
+        val authorMode = current.shortVideoAuthorMode
+        // 作者主页翻到最后一页（cursor 为空且已有数据）时不再重复请求
+        if (authorMode != null && current.shortVideos.isNotEmpty() && current.shortVideoCursor.isBlank()) return
         _state.update { it.copy(shortVideoLoading = true, shortVideoError = null) }
         shortVideoFeedJob = viewModelScope.launch {
-            runCatching { shortVideoRepository.feed(serviceUrl, _state.value.shortVideoCursor, platform) }
+            runCatching {
+                if (authorMode != null) {
+                    shortVideoRepository.authorVideos(serviceUrl, authorMode.authorId, current.shortVideoCursor, platform)
+                } else {
+                    shortVideoRepository.feed(serviceUrl, current.shortVideoCursor, platform)
+                }
+            }
                 .onSuccess { page ->
                     val wasEmpty = _state.value.shortVideos.isEmpty()
                     _state.update { state ->
@@ -912,7 +928,9 @@ class TvBoxViewModel(
                             shortVideos = (state.shortVideos + page.items).distinctBy { it.id },
                             shortVideoCursor = page.cursor,
                             shortVideoLoading = false,
-                            shortVideoError = if (state.shortVideos.isEmpty() && page.items.isEmpty()) "推荐里暂时没有视频，稍后再试" else null,
+                            shortVideoError = if (state.shortVideos.isEmpty() && page.items.isEmpty()) {
+                                if (authorMode != null) "TA 的主页暂时没有可播放的视频" else "推荐里暂时没有视频，稍后再试"
+                            } else null,
                         )
                     }
                     if (wasEmpty) resolveCurrentShortVideo()
@@ -920,6 +938,84 @@ class TvBoxViewModel(
                 .onFailure { error ->
                     _state.update { it.copy(shortVideoLoading = false, shortVideoError = error.userMessage()) }
                 }
+        }
+    }
+
+    /** 进入当前视频作者的主页作品流；按返回键可无缝回到原推荐流和位置。 */
+    fun openShortVideoAuthorFeed(item: ShortVideoItem) {
+        val authorId = item.authorId.trim()
+        if (authorId.isBlank()) return
+        val current = _state.value
+        if (current.shortVideoAuthorMode?.authorId == authorId) return
+        if (current.shortVideoAuthorMode == null) {
+            savedShortVideoFeed = SavedShortVideoFeed(
+                videos = current.shortVideos,
+                index = current.shortVideoIndex,
+                cursor = current.shortVideoCursor,
+            )
+        }
+        shortVideoFeedJob?.cancel()
+        shortVideoPlayJob?.cancel()
+        shortVideoCommentsJob?.cancel()
+        shortVideoDanmakuJob?.cancel()
+        shortVideoHistoryJob?.cancel()
+        _state.update {
+            it.copy(
+                shortVideoAuthorMode = ShortVideoAuthorMode(authorId = authorId, authorName = item.author.ifBlank { authorId }),
+                shortVideos = emptyList(),
+                shortVideoIndex = 0,
+                shortVideoCursor = "",
+                shortVideoPlay = null,
+                shortVideoPrefetchPlay = null,
+                shortVideoDanmaku = emptyList(),
+                shortVideoError = null,
+                shortVideoCommentsVisible = false,
+                shortVideoComments = emptyList(),
+                shortVideoHistoryVisible = false,
+            )
+        }
+        loadMoreShortVideos()
+    }
+
+    /** 退出作者主页作品流，恢复之前的推荐流与观看位置。 */
+    fun exitShortVideoAuthorFeed() {
+        val saved = savedShortVideoFeed
+        savedShortVideoFeed = null
+        shortVideoFeedJob?.cancel()
+        shortVideoPlayJob?.cancel()
+        shortVideoCommentsJob?.cancel()
+        shortVideoDanmakuJob?.cancel()
+        if (saved != null && saved.videos.isNotEmpty()) {
+            val idx = saved.index.coerceIn(0, saved.videos.lastIndex)
+            _state.update {
+                it.copy(
+                    shortVideoAuthorMode = null,
+                    shortVideos = saved.videos,
+                    shortVideoIndex = idx,
+                    shortVideoCursor = saved.cursor,
+                    shortVideoPlay = null,
+                    shortVideoPrefetchPlay = null,
+                    shortVideoDanmaku = emptyList(),
+                    shortVideoError = null,
+                    shortVideoLoading = false,
+                    shortVideoCommentsVisible = false,
+                    shortVideoComments = emptyList(),
+                )
+            }
+            resolveCurrentShortVideo()
+        } else {
+            _state.update {
+                it.copy(
+                    shortVideoAuthorMode = null,
+                    shortVideos = emptyList(),
+                    shortVideoIndex = 0,
+                    shortVideoCursor = "",
+                    shortVideoPlay = null,
+                    shortVideoPrefetchPlay = null,
+                    shortVideoError = null,
+                )
+            }
+            loadMoreShortVideos()
         }
     }
 
@@ -1009,12 +1105,20 @@ class TvBoxViewModel(
 
     private fun prefetchShortVideo(index: Int) {
         val item = _state.value.shortVideos.getOrNull(index) ?: return
-        if (item.id in shortVideoPlayCache) return
+        shortVideoPlayCache[item.id]?.let { cached ->
+            _state.update { it.copy(shortVideoPrefetchPlay = cached) }
+            return
+        }
         val serviceUrl = effectivePlatformLiveServiceUrl
         val platform = _state.value.shortVideoPlatform
         viewModelScope.launch {
             runCatching { shortVideoRepository.play(serviceUrl, item, platform) }
-                .onSuccess { shortVideoPlayCache[item.id] = it }
+                .onSuccess { play ->
+                    shortVideoPlayCache[item.id] = play
+                    if (_state.value.shortVideos.getOrNull(_state.value.shortVideoIndex + 1)?.id == item.id) {
+                        _state.update { it.copy(shortVideoPrefetchPlay = play) }
+                    }
+                }
         }
     }
 
@@ -1898,6 +2002,14 @@ class TvBoxViewModel(
         if (!current.appSettingsLoaded || current.appSettings.preferIpv4Dns == enabled) return
         val settings = current.appSettings.copy(preferIpv4Dns = enabled)
         Ipv4PreferredDns.enabled = enabled
+        saveSettings(settings)
+        _state.update { it.copy(appSettings = settings) }
+    }
+
+    fun updateShortVideoAutoNext(enabled: Boolean) {
+        val current = _state.value
+        if (!current.appSettingsLoaded || current.appSettings.shortVideoAutoNext == enabled) return
+        val settings = current.appSettings.copy(shortVideoAutoNext = enabled)
         saveSettings(settings)
         _state.update { it.copy(appSettings = settings) }
     }
@@ -3874,11 +3986,13 @@ class TvBoxViewModel(
                 true
             }
             TvScreen.ShortVideo -> {
-                // 评论区开着先关评论；在小红书里按返回：回到来源选择页；在选择页按返回：回首页
+                // 评论区开着先关评论；在作者主页流里按返回回推荐流；在推荐流按返回回来源选择页；在选择页按返回回首页
                 if (current.shortVideoHistoryVisible) {
                     closeShortVideoHistory()
                 } else if (current.shortVideoCommentsVisible) {
                     closeShortVideoComments()
+                } else if (current.shortVideoAuthorMode != null) {
+                    exitShortVideoAuthorFeed()
                 } else if (current.shortVideoSourceSelected) {
                     shortVideoFeedJob?.cancel()
                     shortVideoPlayJob?.cancel()
@@ -4774,3 +4888,14 @@ private class DefaultPlaybackHealthRepositoryPlaceholder : PlaybackHealthReposit
 
     override suspend fun clear(): PlaybackHealthSnapshot = PlaybackHealthSnapshot()
 }
+
+data class ShortVideoAuthorMode(
+    val authorId: String,
+    val authorName: String,
+)
+
+private data class SavedShortVideoFeed(
+    val videos: List<ShortVideoItem>,
+    val index: Int,
+    val cursor: String,
+)

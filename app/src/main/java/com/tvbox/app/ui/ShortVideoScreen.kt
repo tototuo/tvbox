@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +72,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.tvbox.app.data.ShortVideoComment
 import com.tvbox.app.data.ShortVideoPlatform
+import com.tvbox.app.data.ShortVideoStreamCache
 import com.tvbox.app.data.ShortVideoPreflight
 import com.tvbox.app.domain.LiveDanmakuMessage
 import kotlinx.coroutines.channels.BufferOverflow
@@ -261,25 +263,32 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     val item = state.shortVideos.getOrNull(state.shortVideoIndex)
     val play = state.shortVideoPlay
     val platform = state.shortVideoPlatform
+    val autoNextEnabled by rememberUpdatedState(state.appSettings.shortVideoAutoNext)
+    val streamHeaders = remember(platform) {
+        mapOf(
+            "Referer" to platform.referer,
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        )
+    }
     val player = remember(platform) {
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(
-                    DefaultHttpDataSource.Factory()
-                        .setAllowCrossProtocolRedirects(true)
-                        .setDefaultRequestProperties(
-                            mapOf(
-                                "Referer" to platform.referer,
-                                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-                            ),
-                        ),
+                    ShortVideoStreamCache.dataSourceFactory(context, streamHeaders),
                 ),
             )
             .build()
             .apply {
                 playWhenReady = true
-                repeatMode = Player.REPEAT_MODE_OFF // 播完自动下一条（见 STATE_ENDED）
+                repeatMode = Player.REPEAT_MODE_OFF
             }
+    }
+    // 后台预缓存下一条短视频前 2MB 数据流，切下一条几乎 0 等待起播
+    LaunchedEffect(state.shortVideoPrefetchPlay?.url, platform) {
+        val nextPlay = state.shortVideoPrefetchPlay ?: return@LaunchedEffect
+        if (nextPlay.url.isBlank() || nextPlay.url == play?.url) return@LaunchedEffect
+        val headers = if (nextPlay.headers.isNotEmpty()) nextPlay.headers else streamHeaders
+        ShortVideoStreamCache.precache(context, nextPlay.url, headers)
     }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -389,7 +398,14 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED && session.canPlay) actions.switchShortVideo(1)
+                if (playbackState == Player.STATE_ENDED && session.canPlay) {
+                    if (autoNextEnabled) {
+                        actions.switchShortVideo(1)
+                    } else {
+                        player.seekTo(0L)
+                        player.play()
+                    }
+                }
             }
         }
         player.addListener(listener)
@@ -823,6 +839,37 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                             onClick = { actions.toggleShortVideoCollect(); showInfo() },
                         )
                     }
+                    if (state.shortVideoAuthorMode != null) {
+                        ShortVideoControlButton(
+                            text = "返回推荐",
+                            active = true,
+                            onClick = {
+                                controlsInteractive = false
+                                actions.exitShortVideoAuthorFeed()
+                                runCatching { focus.requestFocus() }
+                            },
+                        )
+                    } else if (item != null && item.authorId.isNotBlank()) {
+                        ShortVideoControlButton(
+                            text = "TA的主页",
+                            onClick = {
+                                controlsInteractive = false
+                                actions.openShortVideoAuthorFeed(item)
+                                runCatching { focus.requestFocus() }
+                            },
+                        )
+                    }
+                    ShortVideoControlButton(
+                        text = if (state.appSettings.shortVideoAutoNext) "连播：开" else "连播：关",
+                        active = state.appSettings.shortVideoAutoNext,
+                        onClick = {
+                            val next = !state.appSettings.shortVideoAutoNext
+                            actions.updateShortVideoAutoNext(next)
+                            seekHint = if (next) "已开启播完自动连播" else "已切换为单条循环"
+                            seekHintCount++
+                            showInfo()
+                        },
+                    )
                     ShortVideoControlButton(
                         text = "评论",
                         onClick = {
@@ -863,7 +910,16 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         if (state.shortVideoCommentsVisible) {
             ShortVideoComments(state, commentsListState, Modifier.align(Alignment.CenterEnd))
         }
-        if (hintVisible) {
+        if (state.shortVideoAuthorMode != null) {
+            ShortVideoChip(
+                text = "TA 的主页 · @${state.shortVideoAuthorMode.authorName}（按返回回到推荐）",
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
+                    .padding(top = 18.dp, start = 24.dp),
+            )
+        }
+        if (hintVisible && state.shortVideoAuthorMode == null) {
             ShortVideoChip(
                 platform.playerHintText,
                 Modifier.align(Alignment.TopCenter).padding(top = 24.dp),
