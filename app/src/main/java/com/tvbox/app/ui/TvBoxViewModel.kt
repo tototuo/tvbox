@@ -409,6 +409,7 @@ class TvBoxViewModel(
     private val phoneSearchHostProvider: () -> String = ::phoneFormLocalAddress,
     private val liveLinePreferences: LiveLinePreferences = LiveLinePreferences.inMemory(),
     private val titleSuggestionRepository: TitleSuggestionRepository = OnlineTitleSuggestionRepository(),
+    private val shortVideoRepository: ShortVideoRepository = DefaultShortVideoRepository(),
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) : ViewModel(scope) {
     private val _state = MutableStateFlow(TvBoxUiState(defaultAiApiKey = defaultAiApiKey))
@@ -446,7 +447,6 @@ class TvBoxViewModel(
     private var deviceLiveRefreshedDuringRecovery = false
     private val platformLiveFavoritesMutex = Mutex()
     private var douyinLoginJob: Job? = null
-    private val shortVideoRepository: ShortVideoRepository = DefaultShortVideoRepository()
     private var xhsLoginJob: Job? = null
     private var shortVideoFeedJob: Job? = null
     private var shortVideoPlayJob: Job? = null

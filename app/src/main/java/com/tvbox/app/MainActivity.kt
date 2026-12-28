@@ -46,7 +46,9 @@ import com.tvbox.app.data.DefaultMovieRepository
 import com.tvbox.app.data.homePageCache
 import com.tvbox.app.data.DefaultPlatformLiveRepository
 import com.tvbox.app.data.DeviceBilibiliSession
+import com.tvbox.app.data.DeviceBilibiliShortVideo
 import com.tvbox.app.data.DeviceDouyuResolver
+import com.tvbox.app.data.DefaultShortVideoRepository
 import com.tvbox.app.data.ForkPlatformLiveRepository
 import com.tvbox.app.data.SharedBilibiliCookieStore
 import com.tvbox.app.data.DefaultLiveRepository
@@ -575,6 +577,9 @@ private class TvBoxViewModelFactory(
             // 历史同步到 Android TV 主屏「接下来播放」
             historyRepository = WatchNextHistoryRepository(activity.applicationContext, SharedHistoryRepository(activity.applicationContext)),
             platformLiveFavoritesRepository = SharedPlatformLiveFavoritesRepository(activity.applicationContext),
+            shortVideoRepository = DefaultShortVideoRepository(
+                bilibiliClient = DeviceBilibiliShortVideo(SharedBilibiliCookieStore(appContext)),
+            ),
             defaultAiApiKey = BuildConfig.AI_API_KEY,
             localTvFileReader = LocalTvSourceFileReader(activity.applicationContext)::read,
         ) as T

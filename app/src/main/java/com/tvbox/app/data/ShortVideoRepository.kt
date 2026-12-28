@@ -113,7 +113,11 @@ private data class ShortVideoDanmakuPage(
 @Serializable
 private data class ShortVideoError(val error: String = "")
 
-class DefaultShortVideoRepository : ShortVideoRepository {
+class DefaultShortVideoRepository internal constructor(
+    private val bilibiliClient: DeviceBilibiliShortVideo? = null,
+) : ShortVideoRepository {
+    constructor() : this(bilibiliClient = null)
+
     private val client = OkHttpClient.Builder()
         .preferIpv4()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -138,32 +142,56 @@ class DefaultShortVideoRepository : ShortVideoRepository {
         get(serviceUrl, "v1/xhs/login/logout")
     }
 
-    override suspend fun feed(serviceUrl: String, cursor: String, platform: ShortVideoPlatform): ShortVideoPage =
-        json.decodeFromString(get(serviceUrl, "v1/${platform.id}/feed?cursor=${encode(cursor)}"))
+    override suspend fun feed(serviceUrl: String, cursor: String, platform: ShortVideoPlatform): ShortVideoPage {
+        if (platform == ShortVideoPlatform.Bilibili && bilibiliClient != null) {
+            return bilibiliClient.feed(cursor)
+        }
+        return json.decodeFromString(get(serviceUrl, "v1/${platform.id}/feed?cursor=${encode(cursor)}"))
+    }
 
     override suspend fun authorVideos(
         serviceUrl: String,
         authorId: String,
         cursor: String,
         platform: ShortVideoPlatform,
-    ): ShortVideoPage =
-        json.decodeFromString(
+    ): ShortVideoPage {
+        if (platform == ShortVideoPlatform.Bilibili && bilibiliClient != null) {
+            return bilibiliClient.authorVideos(authorId, cursor)
+        }
+        return json.decodeFromString(
             get(serviceUrl, "v1/${platform.id}/author/videos?authorId=${encode(authorId)}&cursor=${encode(cursor)}"),
         )
+    }
 
-    override suspend fun play(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform): ShortVideoPlay =
-        json.decodeFromString(get(serviceUrl, "v1/${platform.id}/video?id=${encode(item.id)}&token=${encode(item.xsecToken)}"))
+    override suspend fun play(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform): ShortVideoPlay {
+        if (platform == ShortVideoPlatform.Bilibili && bilibiliClient != null) {
+            return bilibiliClient.play(item)
+        }
+        return json.decodeFromString(get(serviceUrl, "v1/${platform.id}/video?id=${encode(item.id)}&token=${encode(item.xsecToken)}"))
+    }
 
-    override suspend fun comments(serviceUrl: String, item: ShortVideoItem, cursor: String, platform: ShortVideoPlatform): ShortVideoCommentPage =
-        json.decodeFromString(
+    override suspend fun comments(serviceUrl: String, item: ShortVideoItem, cursor: String, platform: ShortVideoPlatform): ShortVideoCommentPage {
+        if (platform == ShortVideoPlatform.Bilibili && bilibiliClient != null) {
+            return bilibiliClient.comments(item, cursor)
+        }
+        return json.decodeFromString(
             get(serviceUrl, "v1/${platform.id}/comments?id=${encode(item.id)}&token=${encode(item.xsecToken)}&cursor=${encode(cursor)}"),
         )
+    }
 
     override suspend fun interact(serviceUrl: String, item: ShortVideoItem, action: String, platform: ShortVideoPlatform) {
+        if (platform == ShortVideoPlatform.Bilibili && bilibiliClient != null) {
+            bilibiliClient.interact(item, action)
+            return
+        }
         get(serviceUrl, platform.interactPath(item, action, ::encode))
     }
 
     override suspend fun reportHistory(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform) {
+        if (platform == ShortVideoPlatform.Bilibili && bilibiliClient != null) {
+            bilibiliClient.reportHistory(item)
+            return
+        }
         val path = platform.historyReportPath(item, ::encode) ?: return
         get(serviceUrl, path)
     }
@@ -173,6 +201,9 @@ class DefaultShortVideoRepository : ShortVideoRepository {
         item: ShortVideoItem,
         platform: ShortVideoPlatform,
     ): List<ShortVideoDanmakuItem> {
+        if (platform == ShortVideoPlatform.Bilibili && bilibiliClient != null) {
+            return bilibiliClient.danmaku(item)
+        }
         val path = platform.danmakuPath(item, ::encode) ?: return emptyList()
         return json.decodeFromString<ShortVideoDanmakuPage>(get(serviceUrl, path)).items
     }
@@ -182,6 +213,9 @@ class DefaultShortVideoRepository : ShortVideoRepository {
         cursor: String,
         platform: ShortVideoPlatform,
     ): ShortVideoPage {
+        if (platform == ShortVideoPlatform.Bilibili && bilibiliClient != null) {
+            return bilibiliClient.historyList(cursor)
+        }
         val path = platform.historyListPath(cursor, ::encode) ?: return ShortVideoPage()
         return json.decodeFromString(get(serviceUrl, path))
     }

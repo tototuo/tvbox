@@ -586,6 +586,8 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                         }
                         true
                     }
+                    AndroidKeyEvent.KEYCODE_CHANNEL_UP -> { actions.switchShortVideo(1); true }
+                    AndroidKeyEvent.KEYCODE_CHANNEL_DOWN -> { actions.switchShortVideo(-1); true }
                     AndroidKeyEvent.KEYCODE_PROG_BLUE -> { actions.toggleShortVideoComments(); true }
                     AndroidKeyEvent.KEYCODE_MENU -> {
                         if (platform.supportsHistoryList) {

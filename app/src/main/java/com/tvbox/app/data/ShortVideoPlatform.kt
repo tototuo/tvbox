@@ -58,7 +58,7 @@ sealed class ShortVideoPlatform(
     data object Bilibili : ShortVideoPlatform(
         id = "bili",
         displayName = "哔哩哔哩",
-        cardSubtitle = "首页推荐视频，支持倍速、评论区与一键三连",
+        cardSubtitle = "设备直连 · 首页推荐、弹幕、评论、UP主页与一键三连",
         referer = "https://www.bilibili.com/",
         defaultVideoTitle = "B站视频",
         loadingFeedText = "正在加载 B站推荐视频…",
