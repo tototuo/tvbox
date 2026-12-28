@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +47,7 @@ import com.tvbox.app.domain.LiveDanmakuClient
 import com.tvbox.app.domain.LiveDanmakuMessage
 import com.tvbox.app.ui.components.tvFocusScale
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 
 private data class ActiveDanmaku(
@@ -142,7 +144,7 @@ internal fun DanmakuFlowOverlay(
     var viewportHeightPx by remember { mutableLongStateOf(0L) }
     var frameTick by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(key, enabled, messages) {
+    LaunchedEffect(key, enabled, messages, textSizePx, trackHeightPx, safeAreaFraction) {
         activeItems.clear()
         messages.collect { msg ->
             val widthPx = viewportWidthPx.toFloat()
@@ -170,10 +172,12 @@ internal fun DanmakuFlowOverlay(
     }
 
     LaunchedEffect(key, enabled, paused) {
-        var lastNanos = 0L
-        while (isActive) {
-            withFrameNanos { now ->
-                if (!paused && lastNanos != 0L && activeItems.isNotEmpty()) {
+        if (paused) return@LaunchedEffect
+        snapshotFlow { activeItems.isNotEmpty() }.collectLatest { hasItems ->
+            if (!hasItems) return@collectLatest
+            var lastNanos = 0L
+            while (isActive && activeItems.isNotEmpty()) withFrameNanos { now ->
+                if (lastNanos != 0L) {
                     val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
                     val iterator = activeItems.listIterator()
                     while (iterator.hasNext()) {

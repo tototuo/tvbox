@@ -5,12 +5,13 @@ import com.tvbox.app.domain.PlatformLiveRoom
 import com.tvbox.app.domain.PlatformLiveStreamCandidate
 import com.tvbox.app.domain.ResolvedPlatformLiveStream
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -19,10 +20,11 @@ import kotlinx.serialization.json.contentOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import okhttp3.Request
 import java.io.IOException
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -30,6 +32,31 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
+
+@Serializable
+data class BilibiliLoginStatus(
+    val loggedIn: Boolean = false,
+    val name: String = "",
+    val expired: Boolean = false,
+    val verified: Boolean = true,
+    val expiresAt: String = "",
+)
+
+@Serializable
+data class BilibiliLoginQrcode(val url: String = "", val qrcodeKey: String = "")
+
+/** state：waiting / scanned / expired / success / error */
+@Serializable
+data class BilibiliLoginPoll(val state: String = "", val message: String = "")
+
+internal data class BilibiliDanmakuBootstrap(
+    val roomId: String,
+    val uid: Long,
+    val buvid: String,
+    val token: String,
+    val urls: List<String>,
+)
 
 interface BilibiliCookieStore {
     fun getCookie(): String
@@ -63,25 +90,31 @@ class InMemoryBilibiliCookieStore(private var cookie: String = "") : BilibiliCoo
 }
 
 /**
- * 端侧 B 站账号会话、WBI 签名、直播原画取流与弹幕 bootstrap。
- * Cookie 仅保存在设备本地 SharedPreferences，不依赖外部解析服务。
+ * 端侧 B 站扫码登录、WBI 签名与原画/蓝光直播取流。
+ * Cookie 仅保存在设备本地 SharedPreferences，不经过任何第三方服务器。
  */
-class DeviceBilibiliSession(
+internal class DeviceBilibiliSession(
     private val cookieStore: BilibiliCookieStore = InMemoryBilibiliCookieStore(),
     private val client: OkHttpClient = defaultBilibiliHttpClient(),
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val cacheMutex = Mutex()
+    private val wbiMutex = Mutex()
+    private val visitorMutex = Mutex()
     @Volatile
     private var wbiKeys: Pair<String, String>? = null
     @Volatile
     private var buvidCache: Pair<String, String>? = null
 
+    fun hasLoginCookie(): Boolean = cookieStore.getCookie().contains("SESSDATA=")
+
     suspend fun generateQrcode(): BilibiliLoginQrcode = withContext(Dispatchers.IO) {
         val data = getData(GENERATE_URL)
         val url = data.str("url")
         val key = data.str("qrcode_key")
-        if (url.isBlank() || key.isBlank()) throw IOException("B站未返回登录二维码")
+        val qr = url.toHttpUrlOrNull()
+        if (qr?.isHttps != true || qr.host !in BILI_QR_HOSTS || qr.port != 443 || key.isBlank()) {
+            throw IOException("B站未返回有效的登录二维码")
+        }
         BilibiliLoginQrcode(url = url, qrcodeKey = key)
     }
 
@@ -95,10 +128,9 @@ class DeviceBilibiliSession(
             .header("Referer", BILI_MAIN_REFERER)
             .get()
             .build()
-        val (payload, setCookies) = client.newCall(request).execute().use { response ->
+        val (payload, setCookies) = client.readLiveResponse(request) { response ->
             if (!response.isSuccessful) throw IOException("B站扫码状态请求失败：HTTP ${response.code}")
-            val body = response.body.string()
-            val obj = parseJsonObject(body) ?: throw IOException("B站扫码状态响应异常")
+            val obj = parseJsonObject(response.readLiveMetadata()) ?: throw IOException("B站扫码状态响应异常")
             obj to response.headers("Set-Cookie")
         }
         val data = payload["data"] as? JsonObject ?: throw IOException("B站扫码状态响应异常")
@@ -111,12 +143,12 @@ class DeviceBilibiliSession(
                 if (!cookie.contains("SESSDATA=")) {
                     throw IOException("B站登录成功但没有返回 Cookie")
                 }
+                coroutineContext.ensureActive()
                 cookieStore.saveCookie(cookie)
                 wbiKeys = null
-                val status = loginStatus()
-                BilibiliLoginPoll("success", "已登录：${status.name.ifBlank { "B站账号" }}")
+                BilibiliLoginPoll("success", "已登录 B站")
             }
-            else -> BilibiliLoginPoll("error", data.str("message").ifBlank { "扫码失败：$code" })
+            else -> BilibiliLoginPoll("error", "扫码失败（$code）")
         }
     }
 
@@ -128,7 +160,9 @@ class DeviceBilibiliSession(
         val expiresAt = parseSessdataExpiresAt(cookie)
         val data = try {
             getData(NAV_URL, extraCookie = cookie)
-        } catch (_: Exception) {
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: IOException) {
             return@withContext BilibiliLoginStatus(
                 loggedIn = true,
                 verified = false,
@@ -170,23 +204,19 @@ class DeviceBilibiliSession(
         }
         val realRoomId = infoData.str("room_id").ifBlank { requestedId }
         val title = infoData.str("title").ifBlank { room.title }
-        val hasLoginCookie = cookieStore.getCookie().contains("SESSDATA=")
 
-        // 登录后先尝试原画（10000），再按 accept_qn 选最高清晰度；未登录也能拿到公开高清
-        val initialQn = if (hasLoginCookie) 10000 else null
+        val initialQn = if (hasLoginCookie()) 10000 else null
         var playUrl = fetchPlayUrl(realRoomId, initialQn)
         val accepted = extractAcceptedQns(playUrl)
         val targetQn = accepted.firstOrNull()
         val returnedQn = extractReturnedQn(playUrl)
         if (targetQn != null && targetQn > returnedQn) {
-            runCatching { fetchPlayUrl(realRoomId, targetQn) }
-                .getOrNull()
+            try { fetchPlayUrl(realRoomId, targetQn) } catch (_: IOException) { null }
                 ?.takeIf { extractCandidates(it).first.isNotEmpty() }
                 ?.let { playUrl = it }
         }
 
-        val (rawCandidates, actualQn) = extractCandidates(playUrl)
-        val candidates = rankLiveCandidatesBySpeed(rawCandidates)
+        val (candidates, actualQn) = extractCandidates(playUrl)
         if (candidates.isEmpty()) {
             throw IOException("本机取流 · 哔哩哔哩：平台未提供可用的公开播放地址")
         }
@@ -208,27 +238,10 @@ class DeviceBilibiliSession(
         )
     }
 
-    suspend fun roomStatus(roomId: String): PlatformLiveRoomStatus = withContext(Dispatchers.IO) {
-        val clean = roomId.trim()
-        if (!clean.matches(Regex("[0-9]{1,20}"))) return@withContext PlatformLiveRoomStatus(live = null)
-        val data = runCatching {
-            getApiData(
-                "https://api.live.bilibili.com/room/v1/Room/get_info",
-                mapOf("room_id" to clean),
-            )
-        }.getOrNull() ?: return@withContext PlatformLiveRoomStatus(live = null)
-        PlatformLiveRoomStatus(
-            live = data.intOrNull("live_status") == 1,
-            title = data.str("title"),
-            cover = data.str("user_cover").ifBlank { data.str("keyframe") },
-            online = data.intOrNull("online") ?: 0,
-        )
-    }
-
-    internal suspend fun danmakuInfo(roomId: String): DanmakuBootstrapDto? = withContext(Dispatchers.IO) {
+    internal suspend fun danmakuInfo(roomId: String): BilibiliDanmakuBootstrap? = withContext(Dispatchers.IO) {
         val clean = roomId.trim()
         if (!clean.matches(Regex("[0-9]{1,20}"))) return@withContext null
-        runCatching {
+        try {
             val roomData = getApiData(
                 "https://api.live.bilibili.com/room/v1/Room/get_info",
                 mapOf("room_id" to clean),
@@ -239,25 +252,26 @@ class DeviceBilibiliSession(
                 mapOf("id" to realRoomId, "type" to "0"),
             )
             val token = data.str("token")
+            if (token.isBlank()) return@withContext null
             val urls = (data["host_list"] as? JsonArray).orEmpty()
                 .mapNotNull { it as? JsonObject }
                 .mapNotNull { item ->
-                    val host = item.str("host").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    val port = item.intOrNull("wss_port")?.takeIf { it > 0 } ?: 443
+                    val host = item.str("host").takeIf(::isBilibiliDanmakuHost) ?: return@mapNotNull null
+                    val port = item.intOrNull("wss_port")?.takeIf { it in 1..65535 } ?: 443
                     "wss://$host:$port/sub"
                 }
                 .ifEmpty { listOf("wss://broadcastlv.chat.bilibili.com:443/sub") }
             val cookie = effectiveCookie()
-            val uid = cookieValue(cookie, "DedeUserID").toLongOrNull() ?: 0L
-            val buvid = cookieValue(cookie, "buvid3")
-            DanmakuBootstrapDto(
+            BilibiliDanmakuBootstrap(
                 roomId = realRoomId,
-                uid = uid,
-                buvid = buvid,
+                uid = cookieValue(cookie, "DedeUserID").toLongOrNull() ?: 0L,
+                buvid = cookieValue(cookie, "buvid3"),
                 token = token,
                 urls = urls,
             )
-        }.getOrNull()
+        } catch (_: IOException) {
+            null
+        }
     }
 
     private suspend fun fetchPlayUrl(roomId: String, qn: Int?): JsonObject {
@@ -281,7 +295,7 @@ class DeviceBilibiliSession(
         return try {
             val signed = wbiSignParams(params)
             getApiData(url, signed)
-        } catch (_: Exception) {
+        } catch (_: IOException) {
             getApiData(url, params)
         }
     }
@@ -293,7 +307,7 @@ class DeviceBilibiliSession(
 
     private suspend fun getWbiKeys(): Pair<String, String> {
         wbiKeys?.let { return it }
-        return cacheMutex.withLock {
+        return wbiMutex.withLock {
             wbiKeys?.let { return@withLock it }
             val data = getData(NAV_URL, extraCookie = effectiveCookie())
             val wbi = data["wbi_img"] as? JsonObject ?: throw IOException("B站 WBI 密钥获取失败")
@@ -321,13 +335,15 @@ class DeviceBilibiliSession(
 
     private suspend fun getBuvid(): Pair<String, String> {
         buvidCache?.let { return it }
-        return cacheMutex.withLock {
+        return visitorMutex.withLock {
             buvidCache?.let { return@withLock it }
-            val pair = runCatching {
+            val pair = try {
                 val data = getData("https://api.bilibili.com/x/frontend/finger/spi")
                 data.str("b_3") to data.str("b_4")
-            }.getOrDefault("" to "")
-            pair.also { buvidCache = it }
+            } catch (_: IOException) {
+                "" to ""
+            }
+            pair.also { if (it.first.isNotBlank()) buvidCache = it }
         }
     }
 
@@ -342,18 +358,18 @@ class DeviceBilibiliSession(
             .apply { if (cookie.isNotBlank()) header("Cookie", cookie) }
             .get()
             .build()
-        val payload = client.newCall(request).execute().use { response ->
+        val payload = client.readLiveResponse(request) { response ->
             if (!response.isSuccessful) throw IOException("B站接口请求失败：HTTP ${response.code}")
-            parseJsonObject(response.body.string()) ?: throw IOException("B站接口返回格式异常")
+            parseJsonObject(response.readLiveMetadata()) ?: throw IOException("B站接口返回格式异常")
         }
         val code = payload.intOrNull("code") ?: 0
         if (code != 0) {
-            throw IOException("B站接口失败：${payload.str("message").ifBlank { code.toString() }}")
+            throw IOException("B站接口失败（$code）")
         }
         return payload["data"] as? JsonObject ?: throw IOException("B站接口未返回 data")
     }
 
-    private fun getData(url: String, extraCookie: String = ""): JsonObject {
+    private suspend fun getData(url: String, extraCookie: String = ""): JsonObject {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", BILI_USER_AGENT)
@@ -361,9 +377,9 @@ class DeviceBilibiliSession(
             .apply { if (extraCookie.isNotBlank()) header("Cookie", extraCookie) }
             .get()
             .build()
-        val payload = client.newCall(request).execute().use { response ->
+        val payload = client.readLiveResponse(request) { response ->
             if (!response.isSuccessful) throw IOException("B站请求失败：HTTP ${response.code}")
-            parseJsonObject(response.body.string()) ?: throw IOException("B站响应格式异常")
+            parseJsonObject(response.readLiveMetadata()) ?: throw IOException("B站响应格式异常")
         }
         return payload["data"] as? JsonObject ?: throw IOException("B站响应缺少 data")
     }
@@ -379,6 +395,7 @@ class DeviceBilibiliSession(
         const val GENERATE_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
         const val POLL_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll"
         const val NAV_URL = "https://api.bilibili.com/x/web-interface/nav"
+        val BILI_QR_HOSTS = setOf("account.bilibili.com", "passport.bilibili.com")
         const val POLL_SUCCESS = 0
         const val POLL_EXPIRED = 86038
         const val POLL_SCANNED = 86090
@@ -395,11 +412,37 @@ private val MIXIN_KEY_TABLE = intArrayOf(
     22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
 )
 
-internal fun defaultBilibiliHttpClient(): OkHttpClient = OkHttpClient.Builder()
-    .preferIpv4()
+private fun defaultBilibiliHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .callTimeout(18, TimeUnit.SECONDS)
     .connectTimeout(10, TimeUnit.SECONDS)
     .readTimeout(15, TimeUnit.SECONDS)
     .build()
+
+private val bilibiliDanmakuHostPattern = Regex("(?i)([a-z0-9-]+\\.)+bilibili\\.com")
+
+internal fun isBilibiliDanmakuHost(host: String): Boolean =
+    host.length <= 253 && bilibiliDanmakuHostPattern.matches(host)
+
+internal fun Response.readLiveMetadata(): String {
+    val maxBytes = 1024L * 1024L
+    val source = body.source()
+    if (source.request(maxBytes + 1L)) throw IOException("直播接口响应过大")
+    return source.readUtf8()
+}
+
+internal suspend fun <T> OkHttpClient.readLiveResponse(request: Request, read: (Response) -> T): T =
+    suspendCancellableCoroutine { continuation ->
+        val call = newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = continuation.resumeWith(Result.failure(e))
+            override fun onResponse(call: Call, response: Response) {
+                continuation.resumeWith(runCatching { response.use(read) })
+            }
+        })
+    }
 
 internal fun extractBilibiliCookies(setCookieHeaders: List<String>): String {
     val parsed = linkedMapOf<String, String>()
@@ -420,8 +463,7 @@ internal fun parseSessdataExpiresAt(cookie: String): String {
     val raw = cookieValue(cookie, "SESSDATA")
     if (raw.isBlank()) return ""
     val decoded = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
-    val fields = decoded.split(',')
-    val epochSeconds = fields.getOrNull(1)?.toLongOrNull() ?: return ""
+    val epochSeconds = decoded.split(',').getOrNull(1)?.toLongOrNull() ?: return ""
     return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(epochSeconds * 1000L))
 }
 
@@ -466,45 +508,6 @@ internal fun deprioritizePcdnCandidates(
     return (normal + pcdn).distinctBy { it.url }
 }
 
-/** 非 PCDN 节点优先，再按并发 TCP 握手 RTT 从快到慢排序（单节点超时 600ms）。 */
-internal suspend fun rankLiveCandidatesBySpeed(
-    candidates: List<PlatformLiveStreamCandidate>,
-    timeoutMs: Int = 600,
-): List<PlatformLiveStreamCandidate> = withContext(Dispatchers.IO) {
-    val deduped = deprioritizePcdnCandidates(candidates)
-    if (deduped.size <= 1) return@withContext deduped
-    val uniqueEndpoints = deduped.mapNotNull { candidate ->
-        val parsed = candidate.url.toHttpUrlOrNull() ?: return@mapNotNull null
-        parsed.host to parsed.port
-    }.distinct()
-    val rttByEndpoint = coroutineScope {
-        uniqueEndpoints.map { (host, port) ->
-            async {
-                (host to port) to probeTcpRttMs(host, port, timeoutMs)
-            }
-        }.awaitAll().toMap()
-    }
-    deduped.sortedWith(
-        compareBy<PlatformLiveStreamCandidate>(
-            { if (isPcdnLiveUrl(it.url)) 1 else 0 },
-            {
-                val parsed = it.url.toHttpUrlOrNull()
-                if (parsed == null) Long.MAX_VALUE else rttByEndpoint[parsed.host to parsed.port] ?: Long.MAX_VALUE
-            },
-        ),
-    )
-}
-
-private fun probeTcpRttMs(host: String, port: Int, timeoutMs: Int): Long {
-    val startNs = System.nanoTime()
-    return runCatching {
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(host, port), timeoutMs)
-        }
-        (System.nanoTime() - startNs) / 1_000_000L
-    }.getOrDefault(Long.MAX_VALUE)
-}
-
 private fun extractReturnedQn(playUrl: JsonObject): Int {
     for (stream in (playUrl["stream"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }) {
         for (fmt in (stream["format"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }) {
@@ -547,21 +550,14 @@ private fun extractCandidates(playUrl: JsonObject): Pair<List<PlatformLiveStream
                     val host = info.str("host").trimEnd('/')
                     if (!host.startsWith("http://") && !host.startsWith("https://")) continue
                     val fullUrl = "$host$baseUrl${info.str("extra")}"
-                    val parsed = fullUrl.toHttpUrlOrNull() ?: continue
-                    val proto = when {
-                        parsed.encodedPath.endsWith(".m3u8", true) -> "hls"
-                        parsed.encodedPath.endsWith(".flv", true) -> "flv"
-                        else -> protocolHint
-                    }
-                    groups.getOrPut(qn) { mutableListOf() }
-                        .add(PlatformLiveStreamCandidate(parsed.host, proto, fullUrl))
+                    val candidate = bilibiliDeviceLiveCandidate(fullUrl, protocolHint) ?: continue
+                    groups.getOrPut(qn) { mutableListOf() }.add(candidate)
                 }
             }
         }
     }
     val bestQn = groups.keys.maxOrNull() ?: 0
-    val raw = groups[bestQn].orEmpty()
-    return deprioritizePcdnCandidates(raw) to bestQn
+    return deprioritizePcdnCandidates(groups[bestQn].orEmpty()) to bestQn
 }
 
 private fun defaultBilibiliQnLabel(qn: Int): String = when (qn) {

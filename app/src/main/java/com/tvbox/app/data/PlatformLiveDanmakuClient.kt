@@ -28,6 +28,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -39,24 +42,8 @@ import okio.ByteString.Companion.toByteString
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
-@Serializable
-internal data class DanmakuBootstrapDto(
-    val site: String = "",
-    val roomId: String = "",
-    val uid: Long = 0L,
-    val buvid: String = "",
-    val token: String = "",
-    val urls: List<String> = emptyList(),
-)
-
-@Serializable
-private data class SseDanmakuDto(
-    val sender: String = "",
-    val text: String = "",
-)
-
-/** 统一平台弹幕入口：斗鱼/B站/虎牙完全由电视端侧直连（免依赖解析服务），小红书经由本地解析服务 SSE 桥接。 */
-class DefaultLiveDanmakuClient(
+/** 平台直播实时弹幕入口：斗鱼、虎牙与 B 站均由设备端直接连接公开弹幕通道，不依赖外部服务。 */
+internal class DefaultLiveDanmakuClient(
     private val serviceUrl: String = BuildConfig.PLATFORM_LIVE_SERVICE_URL,
     private val bilibiliSession: DeviceBilibiliSession = DeviceBilibiliSession(),
 ) : LiveDanmakuClient {
@@ -73,38 +60,8 @@ class DefaultLiveDanmakuClient(
         clients.firstOrNull { it.supports(site) }?.observeRoom(site, roomId) ?: emptyFlow()
 }
 
-private val danmakuBootstrapJson = Json { ignoreUnknownKeys = true }
-
-private fun defaultDanmakuWsHttpClient(): OkHttpClient = OkHttpClient.Builder()
-    .preferIpv4()
-    .connectTimeout(10, TimeUnit.SECONDS)
-    .readTimeout(0, TimeUnit.MILLISECONDS)
-    .build()
-
-private suspend fun fetchDanmakuBootstrap(
-    client: OkHttpClient,
-    serviceUrl: String,
-    site: String,
-    roomId: String,
-): DanmakuBootstrapDto? = withContext(Dispatchers.IO) {
-    val base = serviceUrl.trim().trimEnd('/').toHttpUrlOrNull() ?: return@withContext null
-    val url = base.newBuilder()
-        .addPathSegments("v1/live/danmaku/info")
-        .addQueryParameter("site", site)
-        .addQueryParameter("roomId", roomId)
-        .build()
-    val request = Request.Builder().url(url).get().build()
-    runCatching {
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@use null
-            val body = response.body.string()
-            danmakuBootstrapJson.decodeFromString<DanmakuBootstrapDto>(body)
-        }
-    }.getOrNull()
-}
-
-/** B站弹幕客户端：端侧通过 DeviceBilibiliSession 做 WBI 签名拿 token/host_list，再直连 WSS。 */
-class BilibiliDanmakuClient(
+/** B 站弹幕客户端：端侧通过 DeviceBilibiliSession 做 WBI 签名拿 token/host_list，再直连 WSS。 */
+internal class BilibiliDanmakuClient(
     private val bilibiliSession: DeviceBilibiliSession = DeviceBilibiliSession(),
     private val client: OkHttpClient = defaultDanmakuWsHttpClient(),
 ) : LiveDanmakuClient {
@@ -131,7 +88,8 @@ class BilibiliDanmakuClient(
                 var heartbeatJob: Job? = null
                 val request = Request.Builder()
                     .url(wsUrl)
-                    .header("User-Agent", "Mozilla/5.0")
+                    .header("User-Agent", DEVICE_LIVE_AGENT)
+                    .header("Origin", "https://live.bilibili.com")
                     .build()
                 val socket = client.newWebSocket(
                     request,
@@ -143,16 +101,16 @@ class BilibiliDanmakuClient(
                             heartbeatJob?.cancel()
                             heartbeatJob = launch(Dispatchers.IO) {
                                 while (isActive) {
+                                    delay(30_000L)
                                     val hb = encodeBilibiliPacket(BILIBILI_OP_HEARTBEAT, "[object Object]".toByteArray())
                                     if (!webSocket.send(hb.toByteString())) break
-                                    delay(30_000L)
                                 }
                             }
                         }
 
                         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                            decodeBilibiliPackets(bytes.toByteArray()).forEach { json ->
-                                val msg = parseBilibiliDanmuMessage(json, nextId.getAndIncrement())
+                            decodeBilibiliPackets(bytes.toByteArray()).forEach { jsonText ->
+                                val msg = parseBilibiliDanmuMessage(jsonText, nextId.getAndIncrement())
                                 if (msg != null) trySend(msg)
                             }
                         }
@@ -173,10 +131,6 @@ class BilibiliDanmakuClient(
                 )
                 try {
                     disconnected.await()
-                } catch (cancelled: CancellationException) {
-                    heartbeatJob?.cancel()
-                    socket.close(1000, "closed")
-                    throw cancelled
                 } finally {
                     heartbeatJob?.cancel()
                     socket.cancel()
@@ -189,7 +143,43 @@ class BilibiliDanmakuClient(
     }
 }
 
-/** 虎牙弹幕客户端：端侧直连虎牙 mp 接口获取主播 lUid，再直连 wss://cdnws.api.huya.com/ 接收 Tars 弹幕。 */
+private val huyaDanmakuJson = Json { ignoreUnknownKeys = true }
+
+private fun defaultDanmakuWsHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(10, TimeUnit.SECONDS)
+    .readTimeout(0, TimeUnit.MILLISECONDS)
+    .pingInterval(30, TimeUnit.SECONDS)
+    .followRedirects(false)
+    .build()
+
+private suspend fun fetchHuyaDanmakuUid(
+    client: OkHttpClient,
+    roomId: String,
+): Long = withContext(Dispatchers.IO) {
+    val clean = roomId.trim()
+    if (!clean.matches(Regex("[0-9]{1,20}"))) return@withContext 0L
+    val request = Request.Builder()
+        .url("https://mp.huya.com/cache.php?m=Live&do=profileRoom&roomid=$clean")
+        .header("User-Agent", DEVICE_LIVE_AGENT)
+        .header("Referer", "https://www.huya.com/$clean")
+        .get()
+        .build()
+    try {
+        client.newBuilder().callTimeout(10, TimeUnit.SECONDS).build().readLiveResponse(request) { response ->
+            if (!response.isSuccessful) return@readLiveResponse 0L
+            val root = huyaDanmakuJson.parseToJsonElement(response.readLiveMetadata()) as? JsonObject
+            val data = root?.get("data") as? JsonObject
+            val liveData = data?.get("liveData") as? JsonObject
+            (liveData?.get("uid") as? JsonPrimitive)?.contentOrNull?.trim()?.toLongOrNull() ?: 0L
+        }
+    } catch (_: java.io.IOException) {
+        0L
+    } catch (_: IllegalArgumentException) {
+        0L
+    }
+}
+
+/** 虎牙弹幕客户端：直连 `mp.huya.com` 获取主播 UID，再直连 `wss://cdnws.api.huya.com/` 接收 Tars 弹幕。 */
 class HuyaDanmakuClient(
     private val client: OkHttpClient = defaultDanmakuWsHttpClient(),
 ) : LiveDanmakuClient {
@@ -205,7 +195,7 @@ class HuyaDanmakuClient(
             var attempt = 0
             while (currentCoroutineContext().isActive) {
                 if (cachedUid <= 0L) {
-                    cachedUid = fetchHuyaDanmakuUid(cleanRoomId)
+                    cachedUid = fetchHuyaDanmakuUid(client, cleanRoomId)
                 }
                 if (cachedUid <= 0L) {
                     attempt++
@@ -217,7 +207,7 @@ class HuyaDanmakuClient(
                 var heartbeatJob: Job? = null
                 val request = Request.Builder()
                     .url("wss://cdnws.api.huya.com/")
-                    .header("User-Agent", "Mozilla/5.0")
+                    .header("User-Agent", DEVICE_LIVE_AGENT)
                     .build()
                 val socket = client.newWebSocket(
                     request,
@@ -228,7 +218,7 @@ class HuyaDanmakuClient(
                             heartbeatJob?.cancel()
                             heartbeatJob = launch(Dispatchers.IO) {
                                 while (isActive) {
-                                    delay(60_000L)
+                                    delay(HUYA_HEARTBEAT_INTERVAL_MS)
                                     if (!webSocket.send(encodeHuyaHeartbeat().toByteString())) break
                                 }
                             }
@@ -240,7 +230,6 @@ class HuyaDanmakuClient(
                         }
 
                         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                            webSocket.close(1000, null)
                             disconnected.complete(Unit)
                         }
 
@@ -255,10 +244,6 @@ class HuyaDanmakuClient(
                 )
                 try {
                     disconnected.await()
-                } catch (cancelled: CancellationException) {
-                    heartbeatJob?.cancel()
-                    socket.close(1000, "closed")
-                    throw cancelled
                 } finally {
                     heartbeatJob?.cancel()
                     socket.cancel()
@@ -269,12 +254,23 @@ class HuyaDanmakuClient(
             }
         }.buffer(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     }
+
+    private companion object {
+        const val HUYA_HEARTBEAT_INTERVAL_MS = 60_000L
+    }
 }
 
-/** 服务端 SSE 弹幕桥接客户端：用于需要服务端签名/Cookie 代连上游 WS 的平台（如小红书直播）。 */
-class SseBridgeDanmakuClient(
+@Serializable
+private data class SseDanmakuDto(
+    val sender: String = "",
+    val text: String = "",
+)
+
+private val sseDanmakuJson = Json { ignoreUnknownKeys = true }
+
+internal class SseBridgeDanmakuClient(
     private val serviceUrl: String = BuildConfig.PLATFORM_LIVE_SERVICE_URL,
-    private val supportedSites: Set<String> = setOf("xhs"),
+    private val supportedSites: Set<String> = setOf("xhs", "douyin"),
     private val client: OkHttpClient = defaultDanmakuWsHttpClient(),
 ) : LiveDanmakuClient {
     private val nextId = AtomicLong(1L)
@@ -321,7 +317,7 @@ class SseBridgeDanmakuClient(
                                 val payload = line.removePrefix("data:").trim()
                                 if (payload.isEmpty()) continue
                                 val dto = runCatching {
-                                    danmakuBootstrapJson.decodeFromString<SseDanmakuDto>(payload)
+                                    sseDanmakuJson.decodeFromString<SseDanmakuDto>(payload)
                                 }.getOrNull() ?: continue
                                 val text = dto.text.trim()
                                 if (text.isNotEmpty()) {

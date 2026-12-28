@@ -5,6 +5,7 @@ import com.tvbox.app.domain.PlatformLiveParentCategory
 import com.tvbox.app.domain.PlatformLiveRoom
 import com.tvbox.app.domain.PlatformLiveSite
 import com.tvbox.app.domain.ResolvedPlatformLiveStream
+import kotlinx.coroutines.CancellationException
 
 interface PlatformLiveRepository {
     suspend fun getSites(): List<PlatformLiveSite>
@@ -19,11 +20,11 @@ interface PlatformLiveRepository {
         forceRefresh: Boolean = false,
     ): ResolvedPlatformLiveStream
 
-    // Fork 扩展：B站/抖音扫码登录与收藏开播状态（默认空实现，保持与上游测试/Fixture 完全兼容）
-    suspend fun bilibiliLoginStatus(): BilibiliLoginStatus = throw UnsupportedOperationException()
+    suspend fun bilibiliLoginStatus(): BilibiliLoginStatus = BilibiliLoginStatus(loggedIn = false)
     suspend fun bilibiliLoginQrcode(): BilibiliLoginQrcode = throw UnsupportedOperationException()
     suspend fun bilibiliLoginPoll(qrcodeKey: String): BilibiliLoginPoll = throw UnsupportedOperationException()
-    suspend fun bilibiliLogout(): Unit = throw UnsupportedOperationException()
+    suspend fun bilibiliLogout(): Unit = Unit
+    // Fork 扩展：抖音扫码登录与收藏开播状态
     suspend fun douyinLoginStatus(): DouyinLoginStatus = throw UnsupportedOperationException()
     suspend fun douyinLoginQrcode(): BilibiliLoginQrcode = throw UnsupportedOperationException()
     suspend fun douyinLoginPoll(qrcodeKey: String): BilibiliLoginPoll = throw UnsupportedOperationException()
@@ -45,15 +46,42 @@ data class PlatformLiveCategoryTree(
 class DefaultPlatformLiveRepository internal constructor(
     private val resolver: DevicePlatformLiveResolver,
     private val directory: DevicePlatformLiveDirectory = DevicePlatformLiveDirectory(),
+    private val bilibiliSession: DeviceBilibiliSession? = null,
 ) : PlatformLiveRepository {
     constructor() : this(DevicePlatformLiveResolver())
     constructor(context: android.content.Context) : this(
-        DevicePlatformLiveResolver(publicPlayer = PublicRoomPlayer(context.applicationContext)::lookup),
+        resolver = DevicePlatformLiveResolver(publicPlayer = PublicRoomPlayer(context.applicationContext)::lookup),
+        bilibiliSession = DeviceBilibiliSession(SharedBilibiliCookieStore(context.applicationContext)),
     )
 
     override suspend fun getSites() = builtinLiveSites
     override suspend fun getCategoryTree(site: String) = directory.categories(site)
     override suspend fun getRooms(site: String, categoryId: String, page: Int) = directory.rooms(site, categoryId, page)
-    // Signed URLs are not persisted; reconnect always requests fresh public metadata.
-    override suspend fun resolve(room: PlatformLiveRoom, forceRefresh: Boolean) = resolver.resolve(room)
+    // Playback URLs are not persisted; reconnect always requests fresh public metadata.
+    override suspend fun resolve(room: PlatformLiveRoom, forceRefresh: Boolean): ResolvedPlatformLiveStream {
+        val session = bilibiliSession
+        if (room.site.equals("bilibili", ignoreCase = true) && session?.hasLoginCookie() == true) {
+            try {
+                return session.resolveRoom(room)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: java.io.IOException) {
+                // The existing public route remains available if the authenticated request fails.
+            }
+        }
+        return directory.kuaishouPlayback(room, forceRefresh) ?: resolver.resolve(room)
+    }
+
+    override suspend fun bilibiliLoginStatus(): BilibiliLoginStatus =
+        bilibiliSession?.loginStatus() ?: BilibiliLoginStatus(loggedIn = false)
+
+    override suspend fun bilibiliLoginQrcode(): BilibiliLoginQrcode =
+        bilibiliSession?.generateQrcode() ?: throw UnsupportedOperationException()
+
+    override suspend fun bilibiliLoginPoll(qrcodeKey: String): BilibiliLoginPoll =
+        bilibiliSession?.pollQrcode(qrcodeKey) ?: throw UnsupportedOperationException()
+
+    override suspend fun bilibiliLogout() {
+        bilibiliSession?.logout()
+    }
 }

@@ -3,6 +3,7 @@
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -535,7 +536,7 @@ private fun PlatformLivePlayerScreen(
     val playbackPolicy = platformLivePlaybackPolicy(room.site)
     val directControl = remember { DirectFlvControl() }
     var directFailed by remember(room.site, room.id, stream) { mutableStateOf(false) }
-    var danmakuMenuOpen by remember { mutableStateOf(false) }
+    var danmakuMenuOpen by remember(room.site, room.id) { mutableStateOf(false) }
     var directInfo by remember(room.site, room.id, stream) { mutableStateOf<PlaybackInfo?>(null) }
     val directAspect = directInfo?.format?.let {
         platformLiveDisplayAspect(it.width, it.height, it.pixelWidthHeightRatio)
@@ -769,7 +770,7 @@ private fun PlatformLivePlayerScreen(
             LiveDanmakuOverlay(
                 site = room.site,
                 roomId = room.roomId,
-                enabled = state.appSettings.platformLiveDanmakuEnabled,
+                enabled = state.appSettings.platformLiveDanmakuEnabled && stream != null && session.canPlay,
                 fontSizeSp = state.appSettings.danmakuFontSizeSp,
                 alphaPercent = state.appSettings.danmakuAlphaPercent,
                 areaPercent = state.appSettings.danmakuAreaPercent,
@@ -791,7 +792,10 @@ private fun PlatformLivePlayerScreen(
                 onUpdate = { enabled, fontSize, alpha, area ->
                     actions.updateDanmakuSettings(enabled, fontSize, alpha, area)
                 },
-                onDismiss = { danmakuMenuOpen = false },
+                onDismiss = {
+                    danmakuMenuOpen = false
+                    if (!mobile) runCatching { playerFocusRequester.requestFocus() }
+                },
             )
         }
         if (session.interrupted && (player != null || directFlv)) {
@@ -808,6 +812,7 @@ private fun PlatformLivePlayerScreen(
                 stream = stream,
                 error = state.platformLiveError ?: playbackError,
                 onPlaybackInfo = { infoOpen = true },
+                onDanmakuSettings = if (supportsLiveDanmaku(room.site)) ({ danmakuMenuOpen = true }) else null,
                 infoModifier = Modifier.focusRequester(infoFocus).onFocusChanged { badgeFocused = it.hasFocus },
                 mobileOrientationLabel = if (!mobile) null
                     else if (orientation == PlatformLiveOrientation.Portrait) "切换横屏" else "切换竖屏",
@@ -850,6 +855,7 @@ private fun PlatformLivePlayerBadge(
     stream: ResolvedPlatformLiveStream?,
     error: String?,
     onPlaybackInfo: () -> Unit,
+    onDanmakuSettings: (() -> Unit)?,
     infoModifier: Modifier,
     mobileOrientationLabel: String?,
     onToggleOrientation: () -> Unit,
@@ -894,15 +900,14 @@ private fun PlatformLivePlayerBadge(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (mobileOrientationLabel == null) {
-            ControlButton("播放信息", onPlaybackInfo, infoModifier.padding(top = 4.dp))
-        } else {
-            FlowRow(
-                modifier = Modifier.padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                ControlButton("播放信息", onPlaybackInfo, infoModifier)
+        FlowRow(
+            modifier = Modifier.padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            ControlButton("播放信息", onPlaybackInfo, infoModifier)
+            if (onDanmakuSettings != null) ControlButton("弹幕设置", onDanmakuSettings)
+            if (mobileOrientationLabel != null) {
                 ControlButton(mobileOrientationLabel, onToggleOrientation)
                 if (onAutoOrientation != null) ControlButton("恢复自动", onAutoOrientation)
             }

@@ -55,7 +55,7 @@ internal fun encodeBilibiliAuthBody(
 }
 
 internal fun decodeBilibiliPackets(bytes: ByteArray): List<String> {
-    if (bytes.size < 16) return emptyList()
+    if (bytes.size !in 16..MAX_INFLATED_BYTES) return emptyList()
     val result = mutableListOf<String>()
     decodeBilibiliPacketsInto(bytes, result, depth = 0)
     return result
@@ -65,12 +65,12 @@ private fun decodeBilibiliPacketsInto(bytes: ByteArray, out: MutableList<String>
     if (depth > 3 || bytes.size < 16) return
     val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
     var offset = 0
-    while (offset + 16 <= bytes.size) {
+    while (offset + 16 <= bytes.size && out.size < 256) {
         val packetLen = buffer.getInt(offset)
         val headerLen = buffer.getShort(offset + 4).toInt() and 0xFFFF
         val version = buffer.getShort(offset + 6).toInt() and 0xFFFF
         val operation = buffer.getInt(offset + 8)
-        if (packetLen < headerLen || headerLen < 16 || offset + packetLen > bytes.size) break
+        if (packetLen < headerLen || headerLen < 16 || packetLen > bytes.size - offset) break
         val bodyStart = offset + headerLen
         val bodyLen = packetLen - headerLen
         offset += packetLen
@@ -91,19 +91,19 @@ private fun inflateZlib(input: ByteArray, offset: Int, length: Int): ByteArray? 
     val inflater = Inflater()
     return try {
         inflater.setInput(input, offset, length)
-        val output = ByteArrayOutputStream(length * 2)
+        val output = ByteArrayOutputStream(minOf(length, 16_384))
         val buf = ByteArray(4096)
         var total = 0
         while (!inflater.finished() && total < MAX_INFLATED_BYTES) {
             val count = inflater.inflate(buf)
             if (count == 0) {
-                if (inflater.needsInput() || inflater.needsDictionary()) break
+                break
             } else {
                 output.write(buf, 0, count)
                 total += count
             }
         }
-        output.toByteArray()
+        if (inflater.finished() && total <= MAX_INFLATED_BYTES) output.toByteArray() else null
     } catch (_: Exception) {
         null
     } finally {
@@ -283,7 +283,8 @@ private class TarsReader(private val data: ByteArray) {
         else -> throw IllegalArgumentException("Unexpected Tars int type=$type")
     }
 
-    fun readStruct(): Map<Int, Any?> {
+    fun readStruct(depth: Int = 0): Map<Int, Any?> {
+        require(depth <= 16)
         val fields = LinkedHashMap<Int, Any?>()
         while (hasRemaining()) {
             val (tag, type) = readHead()
@@ -304,18 +305,22 @@ private class TarsReader(private val data: ByteArray) {
                 13 -> {
                     pos++ // element type
                     val (_, lenType) = readHead()
-                    val n = readInt(lenType).toInt().coerceAtLeast(0)
-                    fields[tag] = data.copyOfRange(pos, (pos + n).coerceAtMost(data.size))
+                    val n = readLength(lenType)
+                    fields[tag] = data.copyOfRange(pos, pos + n)
                     pos += n
                 }
-                10 -> fields[tag] = readStruct()
-                else -> skipField(type)
+                10 -> fields[tag] = readStruct(depth + 1)
+                else -> skipField(type, depth + 1)
             }
         }
         return fields
     }
 
-    private fun skipField(type: Int) {
+    private fun readLength(type: Int): Int =
+        readInt(type).also { require(it in 0L..(data.size - pos).toLong()) }.toInt()
+
+    private fun skipField(type: Int, depth: Int) {
+        require(depth <= 16)
         when (type) {
             0 -> pos += 1
             1 -> pos += 2
@@ -324,36 +329,38 @@ private class TarsReader(private val data: ByteArray) {
             6 -> pos += 1 + (data[pos].toInt() and 0xFF)
             7 -> {
                 val n = ByteBuffer.wrap(data, pos, 4).order(ByteOrder.BIG_ENDIAN).int
-                pos += 4 + n
+                pos += 4
+                require(n in 0..(data.size - pos))
+                pos += n
             }
             8 -> {
                 val (_, lenType) = readHead()
-                val n = readInt(lenType).toInt().coerceAtLeast(0)
+                val n = readLength(lenType)
                 repeat(n * 2) {
                     val (_, et) = readHead()
-                    skipField(et)
+                    skipField(et, depth + 1)
                 }
             }
             9 -> {
                 val (_, lenType) = readHead()
-                val n = readInt(lenType).toInt().coerceAtLeast(0)
+                val n = readLength(lenType)
                 repeat(n) {
                     val (_, et) = readHead()
-                    skipField(et)
+                    skipField(et, depth + 1)
                 }
             }
             10 -> {
                 while (hasRemaining()) {
                     val (_, t) = readHead()
                     if (t == 11) break
-                    skipField(t)
+                    skipField(t, depth + 1)
                 }
             }
             11, 12 -> Unit
             13 -> {
                 pos++
                 val (_, lenType) = readHead()
-                val n = readInt(lenType).toInt().coerceAtLeast(0)
+                val n = readLength(lenType)
                 pos += n
             }
             else -> pos = data.size

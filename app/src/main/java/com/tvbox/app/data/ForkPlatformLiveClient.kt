@@ -37,22 +37,6 @@ data class DouyinLoginStatus(
     val message: String = "",
 )
 
-@Serializable
-data class BilibiliLoginStatus(
-    val loggedIn: Boolean = false,
-    val name: String = "",
-    val expired: Boolean = false,
-    val verified: Boolean = true,
-    val expiresAt: String = "",
-)
-
-@Serializable
-data class BilibiliLoginQrcode(val url: String = "", val qrcodeKey: String = "")
-
-/** state：waiting / scanned / expired / success / error */
-@Serializable
-data class BilibiliLoginPoll(val state: String = "", val message: String = "")
-
 /**
  * Fork 扩展装饰器：包在上游原版 DefaultPlatformLiveRepository 外面。
  * - 斗鱼 / 虎牙 / 快手：直接委托给上游端侧解析，仅补充 PCDN 降权与收藏开播状态；

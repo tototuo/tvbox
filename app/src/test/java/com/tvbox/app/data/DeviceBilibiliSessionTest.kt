@@ -2,12 +2,71 @@ package com.tvbox.app.data
 
 import com.tvbox.app.domain.PlatformLiveStreamCandidate
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DeviceBilibiliSessionTest {
+    @Test
+    fun anonymousBootstrapGetsVisitorIdWithoutDeadlockAndFiltersWebSocketHosts() = runBlocking {
+        val client = clientReturning { path ->
+            when (path) {
+                "/room/v1/Room/get_info" -> """{"code":0,"data":{"room_id":1337}}"""
+                "/x/frontend/finger/spi" -> """{"code":0,"data":{"b_3":"visitor-id"}}"""
+                "/x/web-interface/nav" -> """{"code":-101,"data":{"wbi_img":{"img_url":"https://i0.hdslb.com/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/4932caff0ff746eab6f01bf08b70ac45.png"}}}"""
+                "/xlive/web-room/v1/index/getDanmuInfo" -> """{"code":0,"data":{"token":"fixture","host_list":[{"host":"broadcastlv.chat.bilibili.com","wss_port":443},{"host":"chat.bilibili.com.example.net","wss_port":443}]}}"""
+                else -> error("Unexpected request: $path")
+            }
+        }
+        val info = withTimeout(3_000) { DeviceBilibiliSession(client = client).danmakuInfo("42") }
+        assertEquals("1337", info?.roomId)
+        assertEquals("visitor-id", info?.buvid)
+        assertEquals(listOf("wss://broadcastlv.chat.bilibili.com:443/sub"), info?.urls)
+    }
+
+    @Test
+    fun qrLoginOnlyStoresCookieAfterConfirmationAndLogoutClearsIt() = runBlocking {
+        val store = InMemoryBilibiliCookieStore()
+        var confirmed = false
+        val client = clientReturning(cookie = { if (confirmed) "SESSDATA=fixture-session; HttpOnly" else null }) { path ->
+            when {
+                path.endsWith("/generate") -> """{"code":0,"data":{"url":"https://account.bilibili.com/h5/account-h5/auth/scan","qrcode_key":"fixture-key"}}"""
+                confirmed -> """{"code":0,"data":{"code":0}}"""
+                else -> """{"code":0,"data":{"code":86101}}"""
+            }
+        }
+        val session = DeviceBilibiliSession(store, client)
+        val qr = session.generateQrcode()
+        assertEquals("waiting", session.pollQrcode(qr.qrcodeKey).state)
+        assertFalse(session.hasLoginCookie())
+        confirmed = true
+        assertEquals("success", session.pollQrcode(qr.qrcodeKey).state)
+        assertTrue(session.hasLoginCookie())
+        session.logout()
+        assertFalse(session.hasLoginCookie())
+    }
+
+    private fun clientReturning(
+        cookie: () -> String? = { null },
+        respond: (path: String) -> String,
+    ): OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
+        val request = chain.request()
+        Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body(respond(request.url.encodedPath).toResponseBody())
+            .apply { cookie()?.let { addHeader("Set-Cookie", it) } }
+            .build()
+    }.build()
+
     @Test
     fun extractBilibiliCookiesKeepsKnownAuthFieldsInOrder() {
         val headers = listOf(
@@ -31,12 +90,10 @@ class DeviceBilibiliSessionTest {
 
     @Test
     fun signBilibiliWbiParamsAddsWtsAndDeterministicWRid() {
-        val imgKey = "7cd084941338484aae1ad9425b84077c"
-        val subKey = "4932caff0ff746eab6f01bf08b70ac45"
         val signed = signBilibiliWbiParams(
             params = mapOf("room_id" to "1001", "qn" to "10000"),
-            imgKey = imgKey,
-            subKey = subKey,
+            imgKey = "7cd084941338484aae1ad9425b84077c",
+            subKey = "4932caff0ff746eab6f01bf08b70ac45",
             wtsSeconds = 1700000000L,
         )
         assertEquals("1700000000", signed["wts"])
@@ -57,25 +114,10 @@ class DeviceBilibiliSessionTest {
     }
 
     @Test
-    fun buildHuyaMpAntiCodeSignsWsSecretAndRequiredParams() {
-        val fm = java.util.Base64.getEncoder().encodeToString("DWq8BcJ3h6DJt6TY_\$0_\$1_\$2_\$3".toByteArray())
-        val signed = buildHuyaMpAntiCode(
-            streamName = "123456-stream",
-            antiCode = "fm=$fm&ctype=tars_mp&fs=bgct&t=102",
-            uid = 998877L,
-            nowMs = 1_700_000_000_000L,
-        )
-        assertTrue(signed.contains("wsSecret="))
-        assertTrue(signed.contains("ctype=tars_mp"))
-        assertTrue(signed.contains("u=998877"))
-        assertTrue(signed.contains("codec=264"))
-    }
-
-    @Test
-    fun hybridRepositoryReturnsFourDeviceSitesEvenWithoutServiceUrl() = runBlocking {
-        val repo = ForkPlatformLiveRepository()
-        val sites = repo.getSites()
-        assertEquals(listOf("douyu", "huya", "bilibili", "kuaishou"), sites.map { it.id })
-        assertFalse(repo.bilibiliLoginStatus().loggedIn)
+    fun emptyCookieStoreReportsLoggedOut() = runBlocking {
+        val session = DeviceBilibiliSession(InMemoryBilibiliCookieStore())
+        val status = session.loginStatus()
+        assertFalse(status.loggedIn)
+        assertTrue(status.verified)
     }
 }

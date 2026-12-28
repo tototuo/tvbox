@@ -104,6 +104,11 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 MobilePageHeading(if (favorites) "收藏的直播间" else "直播") {
+                    if (!favorites) {
+                        androidx.compose.material3.TextButton(onClick = { accountsVisible = true }) {
+                            Text("账号", color = TvColors.TextPrimary, maxLines = 1)
+                        }
+                    }
                     androidx.compose.material3.TextButton(onClick = onFavorites) {
                         Text(if (favorites) "返回" else "☆ 收藏", color = TvColors.TextPrimary, maxLines = 1)
                     }

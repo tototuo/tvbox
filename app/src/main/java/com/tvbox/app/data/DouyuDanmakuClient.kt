@@ -118,7 +118,6 @@ class DouyuDanmakuClient(
 }
 
 private fun defaultDouyuDanmakuHttpClient(): OkHttpClient = OkHttpClient.Builder()
-    .preferIpv4()
     .connectionSpecs(listOf(ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.MODERN_TLS))
     .connectTimeout(10, TimeUnit.SECONDS)
     .readTimeout(0, TimeUnit.MILLISECONDS) // WebSocket 长连接不设读超时

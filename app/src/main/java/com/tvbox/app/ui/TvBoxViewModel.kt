@@ -437,10 +437,11 @@ class TvBoxViewModel(
     private var activeTvSourceForm: PhoneFormServer? = null
     private var platformLiveJob: Job? = null
     private var platformLiveResolveJob: Job? = null
+    private var bilibiliLoginJob: Job? = null
+    private var bilibiliStatusJob: Job? = null
     private var platformLiveRecoveryInProgress = false
     private var deviceLiveRefreshedDuringRecovery = false
     private val platformLiveFavoritesMutex = Mutex()
-    private var bilibiliLoginJob: Job? = null
     private var douyinLoginJob: Job? = null
     private val shortVideoRepository: ShortVideoRepository = DefaultShortVideoRepository()
     private var xhsLoginJob: Job? = null
@@ -1853,6 +1854,23 @@ class TvBoxViewModel(
         _state.update { it.copy(appSettings = settings) }
     }
 
+    fun updateDanmakuSettings(
+        enabled: Boolean? = null,
+        fontSizeSp: Int? = null,
+        alphaPercent: Int? = null,
+        areaPercent: Int? = null,
+    ) {
+        val current = _state.value.appSettings
+        val settings = current.copy(
+            platformLiveDanmakuEnabled = enabled ?: current.platformLiveDanmakuEnabled,
+            danmakuFontSizeSp = (fontSizeSp ?: current.danmakuFontSizeSp).coerceIn(14, 40),
+            danmakuAlphaPercent = (alphaPercent ?: current.danmakuAlphaPercent).coerceIn(20, 100),
+            danmakuAreaPercent = (areaPercent ?: current.danmakuAreaPercent).coerceIn(20, 100),
+        )
+        saveSettings(settings)
+        _state.update { it.copy(appSettings = settings) }
+    }
+
     fun updatePlaybackBufferSettings(bufferSettings: PlaybackBufferSettings) {
         val settings = _state.value.appSettings.copy(playbackBufferSettings = bufferSettings.normalized())
         saveSettings(settings)
@@ -1915,24 +1933,6 @@ class TvBoxViewModel(
 
     fun togglePlatformLiveDanmaku() {
         updateDanmakuSettings(enabled = !_state.value.appSettings.platformLiveDanmakuEnabled)
-    }
-
-    fun updateDanmakuSettings(
-        enabled: Boolean? = null,
-        fontSizeSp: Int? = null,
-        alphaPercent: Int? = null,
-        areaPercent: Int? = null,
-    ) {
-        val current = _state.value.appSettings
-        val updated = current.copy(
-            platformLiveDanmakuEnabled = enabled ?: current.platformLiveDanmakuEnabled,
-            danmakuFontSizeSp = fontSizeSp ?: current.danmakuFontSizeSp,
-            danmakuAlphaPercent = alphaPercent ?: current.danmakuAlphaPercent,
-            danmakuAreaPercent = areaPercent ?: current.danmakuAreaPercent,
-        )
-        if (updated == current) return
-        _state.update { it.copy(appSettings = updated) }
-        saveSettings(updated)
     }
 
     fun openAiConfigDialog() {
@@ -3835,6 +3835,10 @@ class TvBoxViewModel(
 
     fun goBack(): Boolean {
         val current = _state.value
+        if (current.bilibiliLoginDialogVisible) {
+            closeBilibiliLoginDialog()
+            return true
+        }
         if (current.phoneSearchDialogVisible) {
             closePhoneSearchDialog()
             return true

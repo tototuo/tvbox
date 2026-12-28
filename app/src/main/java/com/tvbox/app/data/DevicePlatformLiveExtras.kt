@@ -2,14 +2,21 @@ package com.tvbox.app.data
 
 import com.tvbox.app.domain.PlatformLiveRoom
 import com.tvbox.app.domain.PlatformLiveSite
+import com.tvbox.app.domain.PlatformLiveStreamCandidate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.TimeUnit
 
 internal val DEVICE_MIGRATED_LIVE_SITES = setOf("douyu", "huya", "bilibili", "kuaishou")
@@ -47,10 +54,39 @@ internal suspend fun fetchDeviceRoomStatus(
     bilibiliSession: DeviceBilibiliSession,
     client: OkHttpClient = defaultDeviceExtrasHttpClient(),
 ): PlatformLiveRoomStatus = when (room.site.trim().lowercase()) {
-    "bilibili" -> bilibiliSession.roomStatus(room.roomId)
+    "bilibili" -> fetchBilibiliRoomStatus(room.roomId, client)
     "huya" -> fetchHuyaRoomStatus(room.roomId, client)
     "douyu" -> fetchDouyuRoomStatus(room.roomId, client)
     else -> PlatformLiveRoomStatus(live = null)
+}
+
+private suspend fun fetchBilibiliRoomStatus(
+    roomId: String,
+    client: OkHttpClient,
+): PlatformLiveRoomStatus = withContext(Dispatchers.IO) {
+    val clean = roomId.trim()
+    if (!clean.matches(Regex("[0-9]{1,20}"))) return@withContext PlatformLiveRoomStatus(live = null)
+    val request = Request.Builder()
+        .url("https://api.live.bilibili.com/room/v1/Room/get_info?room_id=$clean")
+        .header("User-Agent", DEVICE_LIVE_AGENT)
+        .header("Referer", "https://live.bilibili.com/")
+        .get()
+        .build()
+    val data = runCatching {
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val root = deviceExtrasJson.parseToJsonElement(response.body.string()) as? JsonObject
+                ?: return@use null
+            if (root.extraInt("code") != 0) return@use null
+            root["data"] as? JsonObject
+        }
+    }.getOrNull() ?: return@withContext PlatformLiveRoomStatus(live = null)
+    PlatformLiveRoomStatus(
+        live = data.extraInt("live_status") == 1,
+        title = data.extraStr("title"),
+        cover = data.extraStr("user_cover").ifBlank { data.extraStr("keyframe") },
+        online = data.extraInt("online"),
+    )
 }
 
 private suspend fun fetchHuyaRoomStatus(
@@ -132,3 +168,41 @@ private fun JsonObject.extraInt(key: String): Int =
 
 private fun JsonObject.extraLong(key: String): Long =
     extraStr(key).toLongOrNull() ?: 0L
+
+internal suspend fun rankLiveCandidatesBySpeed(
+    candidates: List<PlatformLiveStreamCandidate>,
+    timeoutMs: Int = 600,
+): List<PlatformLiveStreamCandidate> = withContext(Dispatchers.IO) {
+    val deduped = deprioritizePcdnCandidates(candidates)
+    if (deduped.size <= 1) return@withContext deduped
+    val uniqueEndpoints = deduped.mapNotNull { candidate ->
+        val parsed = candidate.url.toHttpUrlOrNull() ?: return@mapNotNull null
+        parsed.host to parsed.port
+    }.distinct()
+    val rttByEndpoint = coroutineScope {
+        uniqueEndpoints.map { (host, port) ->
+            async {
+                (host to port) to probeTcpRttMs(host, port, timeoutMs)
+            }
+        }.awaitAll().toMap()
+    }
+    deduped.sortedWith(
+        compareBy<PlatformLiveStreamCandidate>(
+            { if (isPcdnLiveUrl(it.url)) 1 else 0 },
+            {
+                val parsed = it.url.toHttpUrlOrNull()
+                if (parsed == null) Long.MAX_VALUE else rttByEndpoint[parsed.host to parsed.port] ?: Long.MAX_VALUE
+            },
+        ),
+    )
+}
+
+private fun probeTcpRttMs(host: String, port: Int, timeoutMs: Int): Long {
+    val startNs = System.nanoTime()
+    return runCatching {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(host, port), timeoutMs)
+        }
+        (System.nanoTime() - startNs) / 1_000_000L
+    }.getOrDefault(Long.MAX_VALUE)
+}
