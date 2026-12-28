@@ -523,22 +523,39 @@ private const val BILI_SHORT_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 private const val BILI_SHORT_REFERER = "https://www.bilibili.com/"
 
-private val DANMAKU_NODE_REGEX = Regex("""<d\s+[^>]*p="([^"]+)"[^>]*>(.*?)</d>""", setOf(RegexOption.DOT_MATCHES_ALL))
+private const val MAX_DANMAKU_XML_BYTES = 4 * 1024 * 1024
 
 internal fun parseBilibiliDanmakuXml(rawBytes: ByteArray): List<ShortVideoDanmakuItem> {
     if (rawBytes.isEmpty()) return emptyList()
     val xmlBytes = if (rawBytes.firstOrNull { !it.toInt().toChar().isWhitespace() } == '<'.code.toByte()) {
-        rawBytes
+        if (rawBytes.size > MAX_DANMAKU_XML_BYTES) rawBytes.copyOf(MAX_DANMAKU_XML_BYTES) else rawBytes
     } else {
         inflateRawDeflate(rawBytes) ?: return emptyList()
     }
     val xml = xmlBytes.toString(Charsets.UTF_8)
-    val items = ArrayList<ShortVideoDanmakuItem>()
-    for (match in DANMAKU_NODE_REGEX.findAll(xml)) {
-        val pAttr = match.groupValues[1]
-        val text = unescapeXmlEntities(match.groupValues[2]).trim()
+    val items = ArrayList<ShortVideoDanmakuItem>(256)
+    var pos = 0
+    val len = xml.length
+    while (pos < len) {
+        val start = xml.indexOf("<d ", pos)
+        if (start < 0) break
+        val tagEnd = xml.indexOf('>', start + 3)
+        if (tagEnd < 0) break
+        val close = xml.indexOf("</d>", tagEnd + 1)
+        if (close < 0) break
+        pos = close + 4
+
+        val pIdx = xml.indexOf("p=\"", start + 3)
+        if (pIdx < 0 || pIdx >= tagEnd) continue
+        val pEnd = xml.indexOf('"', pIdx + 3)
+        if (pEnd < 0 || pEnd >= tagEnd) continue
+        val commaIdx = xml.indexOf(',', pIdx + 3)
+        val timeEnd = if (commaIdx in (pIdx + 3) until pEnd) commaIdx else pEnd
+        val timeSec = xml.substring(pIdx + 3, timeEnd).toDoubleOrNull() ?: continue
+
+        val rawText = xml.substring(tagEnd + 1, close)
+        val text = if ('&' in rawText) unescapeXmlEntities(rawText).trim() else rawText.trim()
         if (text.isEmpty()) continue
-        val timeSec = pAttr.substringBefore(',').toDoubleOrNull() ?: continue
         val timeMs = (timeSec * 1000.0).toLong().coerceAtLeast(0L)
         items.add(ShortVideoDanmakuItem(timeMs = timeMs, text = text))
     }
