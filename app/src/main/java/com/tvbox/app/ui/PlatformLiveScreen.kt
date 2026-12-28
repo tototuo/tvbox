@@ -369,11 +369,34 @@ private fun PlatformLiveRoomCard(
     val metaLine = if (favoritesMode) room.site.uppercase() else formatOnline(room.online)
     val shape = MaterialTheme.shapes.medium
     var focused by remember { mutableStateOf(false) }
+    var longPressHandled by remember { mutableStateOf(false) }
     Box(modifier = Modifier.fillMaxWidth().tvFocusScale(shape)) {
         Column(
             modifier = modifier.fillMaxWidth().clip(shape)
                 .onFocusChanged { focused = it.isFocused }
                 .background(if (focused) Color(0xFF252525) else MaterialTheme.colorScheme.surface)
+                .onPreviewKeyEvent { event ->
+                    val native = event.nativeKeyEvent
+                    val isOk = native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER || native.keyCode == AndroidKeyEvent.KEYCODE_ENTER
+                    when {
+                        native.keyCode == AndroidKeyEvent.KEYCODE_MENU -> {
+                            if (event.type == KeyEventType.KeyUp) onToggleFavorite()
+                            true
+                        }
+                        isOk && event.type == KeyEventType.KeyDown && native.repeatCount > 0 -> {
+                            if (!longPressHandled) {
+                                longPressHandled = true
+                                onToggleFavorite()
+                            }
+                            true
+                        }
+                        isOk && event.type == KeyEventType.KeyUp && longPressHandled -> {
+                            longPressHandled = false
+                            true // 长按松开不再当作点击进入直播间
+                        }
+                        else -> false
+                    }
+                }
                 .clickable(onClick = onClick),
         ) {
             Box(
