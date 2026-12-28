@@ -198,7 +198,8 @@ class MainActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> viewModel::openHistory
                 KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_NUMPAD_4 -> viewModel::openLive
                 KeyEvent.KEYCODE_5, KeyEvent.KEYCODE_NUMPAD_5 -> viewModel::openPlatformLive
-                KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_NUMPAD_6 -> viewModel::openSettings
+                KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_NUMPAD_6 -> viewModel::openShortVideo
+                KeyEvent.KEYCODE_7, KeyEvent.KEYCODE_NUMPAD_7 -> viewModel::openSettings
                 else -> null
             }
             if (action != null) {

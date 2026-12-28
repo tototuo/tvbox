@@ -511,6 +511,7 @@ private fun ImmersiveTopNavigation(
         "搜索" to actions::openSearch,
         "电视" to actions::openLive,
         "直播" to actions::openPlatformLive,
+        "短视频" to actions::openShortVideo,
         "设置" to actions::openSettings,
     )
     val shape = RoundedCornerShape(28.dp)
