@@ -482,7 +482,11 @@ private fun PlatformLiveOption(
 ) {
     val shape = RoundedCornerShape(7.dp)
     var focused by remember { mutableStateOf(false) }
-    val color = if (selected || focused) TvColors.AccentStrong else TvColors.TextPrimary
+    val color = when {
+        focused -> Color.White
+        selected -> TvColors.AccentStrong
+        else -> TvColors.TextPrimary
+    }
     Column(
         modifier = modifier
             .clip(shape)
@@ -491,7 +495,6 @@ private fun PlatformLiveOption(
                 if (focused) 2.dp else 1.dp,
                 when {
                     focused -> TvColors.FocusRing
-                    selected && !platform -> TvColors.Accent
                     platform || quiet -> Color.Transparent
                     else -> TvColors.Border
                 },
@@ -499,7 +502,8 @@ private fun PlatformLiveOption(
             )
             .background(
                 when {
-                    (!platform && selected) || focused -> TvColors.AccentSoft
+                    focused -> TvColors.AccentSoft
+                    !platform && selected -> TvColors.SurfaceRaised
                     platform || quiet -> Color.Transparent
                     else -> TvColors.Surface
                 },
