@@ -10,9 +10,12 @@ import java.net.InetAddress
  * 若目标仅有 IPv6 记录仍保留作为兜底。
  */
 internal object Ipv4PreferredDns : Dns {
+    @Volatile
+    var enabled: Boolean = false
+
     override fun lookup(hostname: String): List<InetAddress> {
         val addresses = Dns.SYSTEM.lookup(hostname)
-        if (addresses.size <= 1) return addresses
+        if (!enabled || addresses.size <= 1) return addresses
         val ipv4 = addresses.filterIsInstance<Inet4Address>()
         if (ipv4.isEmpty() || ipv4.size == addresses.size) return addresses
         val others = addresses.filterNot { it is Inet4Address }

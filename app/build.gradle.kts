@@ -35,6 +35,8 @@ val platformLiveServiceUrl = configProperty("TVBOX_PLATFORM_LIVE_SERVICE_URL")
 val updateManifestUrl = configProperty("TVBOX_UPDATE_MANIFEST_URL")
 // 电视直播源，逗号分隔，按顺序尝试；留空用作者的默认源
 val liveSourceUrls = configProperty("TVBOX_LIVE_SOURCE_URLS")
+// 默认关闭 IPv4 优先 DNS；本机可在 local.properties 设置 TVBOX_PREFER_IPV4_DNS=true
+val preferIpv4Dns = configProperty("TVBOX_PREFER_IPV4_DNS").equals("true", ignoreCase = true)
 val hasReleaseSigning = listOf(
     releaseStoreFile,
     releaseStorePassword,
@@ -65,6 +67,7 @@ android {
         buildConfigField("String", "PLATFORM_LIVE_SERVICE_URL", platformLiveServiceUrl.toBuildConfigString())
         buildConfigField("String", "UPDATE_MANIFEST_URL", updateManifestUrl.toBuildConfigString())
         buildConfigField("String", "LIVE_SOURCE_URLS", liveSourceUrls.toBuildConfigString())
+        buildConfigField("boolean", "PREFER_IPV4_DNS", preferIpv4Dns.toString())
     }
 
     signingConfigs {

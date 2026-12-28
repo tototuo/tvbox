@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.tvbox.app.data.AppSettingsRepository
 import com.tvbox.app.data.BilibiliLoginStatus
 import com.tvbox.app.data.DouyinLoginStatus
+import com.tvbox.app.data.Ipv4PreferredDns
 import com.tvbox.app.data.DefaultShortVideoRepository
 import com.tvbox.app.data.ShortVideoComment
 import com.tvbox.app.data.ShortVideoDanmakuItem
@@ -479,6 +480,7 @@ class TvBoxViewModel(
         viewModelScope.launch {
             val settings = runCatching { appSettingsRepository.getSettings() }
                 .getOrDefault(AppSettings())
+            Ipv4PreferredDns.enabled = settings.preferIpv4Dns
             videoSourceCatalogRepository?.loadCachedSources()?.let(repository::replaceDefaultApiLines)
             repository.updateCustomApiLines(settings.customVideoApiLines.toApiLines())
             repository.setDefaultApiLinesEnabled(settings.useDefaultVideoSources)
@@ -1887,6 +1889,15 @@ class TvBoxViewModel(
         val current = _state.value
         if (!current.appSettingsLoaded || current.appSettings.mp2AudioEnabled == enabled) return
         val settings = current.appSettings.copy(mp2AudioEnabled = enabled)
+        saveSettings(settings)
+        _state.update { it.copy(appSettings = settings) }
+    }
+
+    fun updatePreferIpv4Dns(enabled: Boolean) {
+        val current = _state.value
+        if (!current.appSettingsLoaded || current.appSettings.preferIpv4Dns == enabled) return
+        val settings = current.appSettings.copy(preferIpv4Dns = enabled)
+        Ipv4PreferredDns.enabled = enabled
         saveSettings(settings)
         _state.update { it.copy(appSettings = settings) }
     }

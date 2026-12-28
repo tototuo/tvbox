@@ -29,13 +29,18 @@ interface AppSettingsRepository {
     suspend fun saveSettings(settings: AppSettings): AppSettings
 }
 
-class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
+class SharedAppSettingsRepository(
+    context: Context,
+    private val defaultPreferIpv4Dns: Boolean = false,
+) : AppSettingsRepository {
     private val prefs = context.applicationContext.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
         explicitNulls = false
     }
+
+    fun readPreferIpv4Dns(): Boolean = prefs.getBoolean(KEY_PREFER_IPV4_DNS, defaultPreferIpv4Dns)
 
     override suspend fun getSettings(): AppSettings = withContext(Dispatchers.IO) {
         val aiProviderId = prefs.getString(KEY_AI_PROVIDER_ID, null) ?: AiProviders.default.id
@@ -64,6 +69,7 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             platformLiveServiceUrl = prefs.getString(KEY_PLATFORM_LIVE_SERVICE_URL, "").orEmpty().trim(),
             experimentalAdSkipEnabled = prefs.getBoolean(KEY_EXPERIMENTAL_AD_SKIP, true),
             mp2AudioEnabled = prefs.getBoolean(KEY_MP2_AUDIO_ENABLED, true),
+            preferIpv4Dns = prefs.getBoolean(KEY_PREFER_IPV4_DNS, defaultPreferIpv4Dns),
             showPlaybackClock = prefs.getBoolean(KEY_SHOW_PLAYBACK_CLOCK, true),
             showPlaybackProgressLine = prefs.getBoolean(KEY_SHOW_PLAYBACK_PROGRESS_LINE, true),
             videoDecoderMode = VideoDecoderMode.fromStorageKey(prefs.getString(KEY_VIDEO_DECODER_MODE, null)),
@@ -115,6 +121,7 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
             .putString(KEY_PLAYBACK_BUFFER_SETTINGS, json.encodeToString(settings.playbackBufferSettings.normalized()))
             .putBoolean(KEY_EXPERIMENTAL_AD_SKIP, settings.experimentalAdSkipEnabled)
             .putBoolean(KEY_MP2_AUDIO_ENABLED, settings.mp2AudioEnabled)
+            .putBoolean(KEY_PREFER_IPV4_DNS, settings.preferIpv4Dns)
             .putBoolean(KEY_SHOW_PLAYBACK_CLOCK, settings.showPlaybackClock)
             .putBoolean(KEY_SHOW_PLAYBACK_PROGRESS_LINE, settings.showPlaybackProgressLine)
             .putString(KEY_VIDEO_DECODER_MODE, settings.videoDecoderMode.storageKey)
@@ -180,6 +187,7 @@ class SharedAppSettingsRepository(context: Context) : AppSettingsRepository {
         const val KEY_PLAYBACK_BUFFER_SETTINGS = "playback_buffer_settings"
         const val KEY_EXPERIMENTAL_AD_SKIP = "experimental_ad_skip"
         const val KEY_MP2_AUDIO_ENABLED = "mp2_audio_enabled"
+        const val KEY_PREFER_IPV4_DNS = "prefer_ipv4_dns"
         const val KEY_SHOW_PLAYBACK_CLOCK = "show_playback_clock"
         const val KEY_SHOW_PLAYBACK_PROGRESS_LINE = "show_playback_progress_line"
         const val KEY_VIDEO_DECODER_MODE = "video_decoder_mode"

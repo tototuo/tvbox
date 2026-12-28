@@ -349,6 +349,11 @@ internal fun SettingsScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
                         enabled = state.appSettingsLoaded,
                     )
                     SettingsDivider()
+                    SettingsSwitchRow(
+                        "IPv4 优先 DNS", settings.preferIpv4Dns, actions::updatePreferIpv4Dns,
+                        enabled = state.appSettingsLoaded,
+                    )
+                    SettingsDivider()
                     SettingsRow("线路质量统计", "查看") { editor = SettingsEditor.Statistics }
                     Spacer(Modifier.height(12.dp))
                     SettingsRow("返回播放设置") { advancedPlayback = false }
@@ -384,7 +389,7 @@ internal fun SettingsScreen(state: TvBoxUiState, actions: TvBoxViewModel) {
                     Spacer(Modifier.height(12.dp))
                     SettingsDivider()
                     SettingsRow(
-                        "高级播放设置", "解码、去广告、线路统计",
+                        "高级播放设置", "解码、去广告、网络、线路统计",
                         modifier = Modifier.focusRequester(advancedEntryFocus), valueMaxLines = 2,
                     ) { advancedPlayback = true }
                 }

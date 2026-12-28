@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.collect
 import coil.Coil
 import coil.ImageLoader
 import com.tvbox.app.data.DefaultAppUpdateRepository
+import com.tvbox.app.data.Ipv4PreferredDns
 import com.tvbox.app.data.preferIpv4
 import okhttp3.OkHttpClient
 import com.tvbox.app.data.videoSourceCatalogRepository
@@ -108,6 +109,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Ipv4PreferredDns.enabled = SharedAppSettingsRepository(
+            applicationContext,
+            defaultPreferIpv4Dns = BuildConfig.PREFER_IPV4_DNS,
+        ).readPreferIpv4Dns()
         Coil.setImageLoader {
             ImageLoader.Builder(applicationContext)
                 .okHttpClient { OkHttpClient.Builder().preferIpv4().build() }
@@ -559,7 +564,10 @@ private class TvBoxViewModelFactory(
             ),
             appUpdateRepository = DefaultAppUpdateRepository(activity.applicationContext),
             videoSourceCatalogRepository = videoSourceCatalogRepository(activity.applicationContext),
-            appSettingsRepository = SharedAppSettingsRepository(activity.applicationContext),
+            appSettingsRepository = SharedAppSettingsRepository(
+                activity.applicationContext,
+                defaultPreferIpv4Dns = BuildConfig.PREFER_IPV4_DNS,
+            ),
             playbackHealthRepository = SharedPlaybackHealthRepository(activity.applicationContext),
             liveRepository = DefaultLiveRepository(subscriptionCache = createTvSubscriptionCache(activity.applicationContext)),
             liveLinePreferences = LiveLinePreferences(activity.applicationContext),
