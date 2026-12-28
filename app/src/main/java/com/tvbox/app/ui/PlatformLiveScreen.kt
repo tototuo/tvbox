@@ -690,15 +690,21 @@ private fun PlatformLivePlayerScreen(
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
                 when (event.nativeKeyEvent.keyCode) {
-                    AndroidKeyEvent.KEYCODE_DPAD_LEFT,
-                    AndroidKeyEvent.KEYCODE_CHANNEL_DOWN,
-                    -> {
+                    AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (badgeFocused) return@onPreviewKeyEvent false
                         actions.playPreviousPlatformLiveRoom()
                         true
                     }
-                    AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
-                    AndroidKeyEvent.KEYCODE_CHANNEL_UP,
-                    -> {
+                    AndroidKeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                        actions.playPreviousPlatformLiveRoom()
+                        true
+                    }
+                    AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (badgeFocused) return@onPreviewKeyEvent false
+                        actions.playNextPlatformLiveRoom()
+                        true
+                    }
+                    AndroidKeyEvent.KEYCODE_CHANNEL_UP -> {
                         actions.playNextPlatformLiveRoom()
                         true
                     }
@@ -813,7 +819,7 @@ private fun PlatformLivePlayerScreen(
                 error = state.platformLiveError ?: playbackError,
                 onPlaybackInfo = { infoOpen = true },
                 onDanmakuSettings = if (supportsLiveDanmaku(room.site)) ({ danmakuMenuOpen = true }) else null,
-                infoModifier = Modifier.focusRequester(infoFocus).onFocusChanged { badgeFocused = it.hasFocus },
+                infoModifier = Modifier.focusRequester(infoFocus),
                 mobileOrientationLabel = if (!mobile) null
                     else if (orientation == PlatformLiveOrientation.Portrait) "切换横屏" else "切换竖屏",
                 onToggleOrientation = {
@@ -826,7 +832,8 @@ private fun PlatformLivePlayerScreen(
                 }) else null,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(if (mobile) 16.dp else 28.dp),
+                    .padding(if (mobile) 16.dp else 28.dp)
+                    .onFocusChanged { badgeFocused = it.hasFocus },
             )
         }
         if (infoOpen) {
