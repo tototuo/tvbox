@@ -66,11 +66,21 @@ def _pick_play_urls(video_obj: dict[str, Any]) -> list[str]:
 class DouyinShortVideo(ShortVideoProvider):
     def __init__(self, timeout_seconds: int = 12, cookie: str = ""):
         self.timeout_seconds = timeout_seconds
-        self.cookie = cookie.strip() or f"ttwid={DEFAULT_TTWID}"
+        self._cookie = cookie.strip() or f"ttwid={DEFAULT_TTWID}"
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": USER_AGENT, "Referer": REFERER})
         self._lock = threading.Lock()
         self._video_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+    @property
+    def cookie(self) -> str:
+        return self._cookie
+
+    @cookie.setter
+    def cookie(self, value: str) -> None:
+        self._cookie = str(value or "").strip() or f"ttwid={DEFAULT_TTWID}"
+        with self._lock:
+            self._video_cache.clear()
 
     def _signed_get_json(self, path: str, extra: dict[str, str]) -> dict[str, Any]:
         ms_token = "".join(secrets.choice(_ALPHABET) for _ in range(107))
@@ -162,8 +172,8 @@ class DouyinShortVideo(ShortVideoProvider):
             "height": int(video_obj.get("height") or 0),
             "duration": int((video_obj.get("duration") or 0) / 1000),
             "headers": {"Referer": REFERER, "User-Agent": USER_AGENT},
-            "liked": False,
-            "collected": False,
+            "liked": entry.get("user_digged") == 1,
+            "collected": entry.get("collect_stat") == 1,
             "likedCount": likes_str,
             "collectedCount": collect_str,
         }
