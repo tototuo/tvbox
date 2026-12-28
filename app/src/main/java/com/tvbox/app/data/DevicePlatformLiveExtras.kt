@@ -188,13 +188,34 @@ internal suspend fun rankLiveCandidatesBySpeed(
     }
     deduped.sortedWith(
         compareBy<PlatformLiveStreamCandidate>(
+            {
+                val parsed = it.url.toHttpUrlOrNull()
+                val rtt = if (parsed == null) Long.MAX_VALUE else rttByEndpoint[parsed.host to parsed.port] ?: Long.MAX_VALUE
+                if (rtt == Long.MAX_VALUE) 1 else 0
+            },
+            { candidateQualityRank(it.cdn) },
             { if (isPcdnLiveUrl(it.url)) 1 else 0 },
+            {
+                val parsed = it.url.toHttpUrlOrNull()
+                val rtt = if (parsed == null) Long.MAX_VALUE else rttByEndpoint[parsed.host to parsed.port] ?: Long.MAX_VALUE
+                if (rtt == Long.MAX_VALUE) Long.MAX_VALUE else rtt / 30L
+            },
+            { if ("备线" in it.cdn) 1 else 0 },
             {
                 val parsed = it.url.toHttpUrlOrNull()
                 if (parsed == null) Long.MAX_VALUE else rttByEndpoint[parsed.host to parsed.port] ?: Long.MAX_VALUE
             },
         ),
     )
+}
+
+private fun candidateQualityRank(cdn: String): Int = when {
+    "原画" in cdn -> 0
+    "蓝光" in cdn -> 1
+    "超清" in cdn || "1080" in cdn -> 2
+    "高清" in cdn || "720" in cdn -> 3
+    "标清" in cdn || "流畅" in cdn || "480" in cdn -> 4
+    else -> 0
 }
 
 private fun probeTcpRttMs(host: String, port: Int, timeoutMs: Int): Long {

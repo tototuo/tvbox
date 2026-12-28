@@ -208,7 +208,21 @@ def rank_live_candidates_by_speed(
     futures = [probe for probe in probes.values() if isinstance(probe, concurrent.futures.Future)]
     concurrent.futures.wait(futures, timeout=max(0, deadline - time.monotonic()))
 
-    def sort_key(item: LiveStreamCandidate) -> tuple[int, bool, float]:
+    def quality_rank(cdn: str) -> int:
+        label = (cdn or "").strip()
+        if "原画" in label:
+            return 0
+        if "蓝光" in label:
+            return 1
+        if "超清" in label or "1080" in label:
+            return 2
+        if "高清" in label or "720" in label:
+            return 3
+        if "标清" in label or "流畅" in label or "480" in label:
+            return 4
+        return 0
+
+    def sort_key(item: LiveStreamCandidate) -> tuple[int, int, bool, int, bool, float]:
         probe = probes.get(endpoints[item.url])
         if isinstance(probe, concurrent.futures.Future):
             if probe.done():
@@ -219,7 +233,10 @@ def rank_live_candidates_by_speed(
             else:
                 probe = None
         reachability = 1 if probe is None else 2 if probe == float("inf") else 0
-        return reachability, is_pcdn_url(item.url), probe or 0.0
+        rtt = probe if isinstance(probe, (int, float)) and probe != float("inf") else 0.0
+        rtt_bucket = int(rtt / 0.03) if reachability == 0 else 9999
+        is_backup = "备线" in (item.cdn or "")
+        return reachability, quality_rank(item.cdn), is_pcdn_url(item.url), rtt_bucket, is_backup, rtt
 
     return tuple(sorted(items, key=sort_key))
 
