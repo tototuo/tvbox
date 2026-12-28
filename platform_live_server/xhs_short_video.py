@@ -14,6 +14,7 @@ import os
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 from platform_common import PlatformResolverError, rank_vod_urls_by_speed
@@ -167,8 +168,9 @@ class XhsShortVideo(ShortVideoProvider):
                     HOMEFEED_CATEGORY, state["score"], state["refresh"], state["index"],
                 )
                 if not ok:
-                    self._apis = None if "登录" in str(msg) else self._apis
-                    raise PlatformResolverError(f"小红书推荐流获取失败：{msg}")
+                    err = extract_xhs_error(msg, res)
+                    self._apis = None if "登录" in err else self._apis
+                    raise PlatformResolverError(f"小红书推荐流获取失败：{err}")
                 data = (res or {}).get("data") or {}
                 raw = data.get("items") or []
                 items.extend(video for video in (parse_feed_item(item) for item in raw) if video)
@@ -180,10 +182,11 @@ class XhsShortVideo(ShortVideoProvider):
     def video(self, note_id: str, xsec_token: str) -> dict[str, object]:
         with self._lock:
             apis = self._ensure_apis()
-            url = f"https://www.xiaohongshu.com/explore/{note_id}?xsec_token={xsec_token}&xsec_source=pc_feed"
+            encoded_token = urllib.parse.quote(xsec_token, safe="")
+            url = f"https://www.xiaohongshu.com/explore/{note_id}?xsec_token={encoded_token}&xsec_source=pc_feed"
             ok, msg, res = apis.get_note_info(url)
             if not ok:
-                raise PlatformResolverError(f"小红书视频获取失败：{msg}")
+                raise PlatformResolverError(f"小红书视频获取失败：{extract_xhs_error(msg, res)}")
             items = ((res or {}).get("data") or {}).get("items") or []
             note = (items[0].get("note_card") if items else None) or {}
             play = pick_video_stream(note.get("video") or {})
@@ -203,7 +206,7 @@ class XhsShortVideo(ShortVideoProvider):
             apis = self._ensure_apis()
             ok, msg, res = apis.get_note_out_comment(note_id, cursor, xsec_token)
             if not ok:
-                raise PlatformResolverError(f"小红书评论获取失败：{msg}")
+                raise PlatformResolverError(f"小红书评论获取失败：{extract_xhs_error(msg, res)}")
             data = (res or {}).get("data") or {}
             return {
                 "comments": [parse_comment(item) for item in data.get("comments") or [] if isinstance(item, dict)],
@@ -283,15 +286,37 @@ def parse_comment(item: dict) -> dict[str, object]:
     }
 
 
+def extract_xhs_error(msg: object, res: object) -> str:
+    """优先从原始响应 JSON 里提取真实错误（Spider_XHS 在缺少 success 字段时会把 KeyError("'success'") 当成 msg）。"""
+    if isinstance(res, dict):
+        real_msg = str(res.get("msg") or "").strip()
+        code = res.get("code")
+        if real_msg and code is not None:
+            return f"{real_msg} ({code})"
+        if real_msg:
+            return real_msg
+        if code is not None:
+            return f"code={code}"
+    return str(msg or "未知错误")
+
+
+def is_web_restricted_note_id(note_id: str) -> bool:
+    """24 位 note_id 中第 8..16 位为 00000002 的笔记在小红书 Web 端稳定返回 300011，无法拉取视频流。"""
+    return len(note_id) == 24 and note_id[8:16] == "00000002"
+
+
 def parse_feed_item(item: dict) -> dict | None:
-    """首页推荐的一项 → 视频笔记摘要；图文笔记返回 None。"""
+    """首页推荐的一项 → 视频笔记摘要；图文笔记或 Web 端受限笔记返回 None。"""
     card = item.get("note_card") if isinstance(item, dict) else None
     if not isinstance(card, dict) or card.get("type") != "video":
+        return None
+    note_id = str(item.get("id") or card.get("note_id") or "")
+    if is_web_restricted_note_id(note_id):
         return None
     user = card.get("user") or {}
     cover = card.get("cover") or {}
     return {
-        "id": str(item.get("id") or card.get("note_id") or ""),
+        "id": note_id,
         "xsecToken": str(item.get("xsec_token") or ""),
         "title": str(card.get("display_title") or ""),
         "author": str(user.get("nickname") or user.get("nick_name") or ""),

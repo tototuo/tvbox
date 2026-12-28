@@ -2,7 +2,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from xhs_short_video import INTERACT_APIS, parse_comment, XhsShortVideo, parse_feed_item, parse_interact, pick_video_stream
+from xhs_short_video import (
+    INTERACT_APIS,
+    XhsShortVideo,
+    extract_xhs_error,
+    parse_comment,
+    parse_feed_item,
+    parse_interact,
+    pick_video_stream,
+)
 
 
 class XhsParsingTest(unittest.TestCase):
@@ -18,6 +26,27 @@ class XhsParsingTest(unittest.TestCase):
         })
         self.assertIsNone(parse_feed_item(image))
         self.assertIsNone(parse_feed_item({"model_type": "ads"}))
+
+    def test_feed_item_filters_web_restricted_note_ids(self):
+        restricted = {
+            "id": "6b32085e00000002120314ca",
+            "xsec_token": "tok",
+            "note_card": {"type": "video", "display_title": "受限"},
+        }
+        normal = {
+            "id": "6b27b194000000000a03deab",
+            "xsec_token": "tok",
+            "note_card": {"type": "video", "display_title": "正常"},
+        }
+        self.assertIsNone(parse_feed_item(restricted))
+        self.assertIsNotNone(parse_feed_item(normal))
+
+    def test_extract_xhs_error_prefers_response_msg_and_code(self):
+        self.assertEqual(
+            extract_xhs_error("'success'", {"msg": "账号异常，请稍后重试", "code": 300011}),
+            "账号异常，请稍后重试 (300011)",
+        )
+        self.assertEqual(extract_xhs_error("network timeout", None), "network timeout")
 
     def test_prefers_h264_then_largest(self):
         video = {"capa": {"duration": 30}, "media": {"stream": {
