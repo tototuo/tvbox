@@ -12,12 +12,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -632,6 +637,14 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                 alphaPercent = state.appSettings.danmakuAlphaPercent,
                 areaPercent = state.appSettings.danmakuAreaPercent,
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (state.appSettings.showPlaybackClock && !state.shortVideoCommentsVisible) {
+            PlaybackBeijingClock(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
+                    .padding(top = 14.dp, end = 20.dp),
             )
         }
         if (danmakuSettingsVisible) {

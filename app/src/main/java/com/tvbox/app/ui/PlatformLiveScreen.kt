@@ -17,12 +17,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -770,6 +775,14 @@ private fun PlatformLivePlayerScreen(
                 areaPercent = state.appSettings.danmakuAreaPercent,
                 serviceUrl = state.appSettings.platformLiveServiceUrl.trim().ifBlank { BuildConfig.PLATFORM_LIVE_SERVICE_URL.trim() },
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (state.appSettings.showPlaybackClock) {
+            PlaybackBeijingClock(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
+                    .padding(top = 14.dp, end = 20.dp),
             )
         }
         if (danmakuMenuOpen) {
