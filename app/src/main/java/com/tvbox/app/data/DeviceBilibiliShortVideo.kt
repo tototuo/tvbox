@@ -71,12 +71,47 @@ internal class DeviceBilibiliShortVideo(
         val (_, cid) = splitToken(bvid, item.xsecToken)
         if (cid.isBlank()) throw IOException("未能获取 B站视频 cid")
         val referer = "https://www.bilibili.com/video/$bvid/"
+        val headers = mapOf("Referer" to referer, "User-Agent" to BILI_SHORT_UA)
 
+        // 1. 优先请求 WBI 签名 DASH（fnval=4048 + fourk=1），可拿到 1080P / 1080P+ / 1080P60 / 4K
+        val dashParams = signWbiParams(
+            mapOf("bvid" to bvid, "cid" to cid, "qn" to "120", "fnval" to "4048", "fnver" to "0", "fourk" to "1"),
+        )
+        val dashPayload = runCatching {
+            getJson("https://api.bilibili.com/x/player/wbi/playurl", params = dashParams, referer = referer)
+        }.getOrNull()
+        val dashData = dashPayload?.get("data") as? JsonObject
+        val dashSelection = (dashData?.get("dash") as? JsonObject)?.let(::selectBilibiliDashStreams)
+        if (dashSelection != null) {
+            val rankedVideo = rankDashUrls(dashSelection.videoUrls)
+            val rankedAudio = rankDashUrls(dashSelection.audioUrls)
+            if (rankedVideo.isNotEmpty() && rankedAudio.isNotEmpty()) {
+                val durationSec = ((dashData.blong("timelength")).takeIf { it > 0L }
+                    ?: (dashSelection.durationSec * 1000L)).let { (it / 1000L).toInt().coerceAtLeast(0) }
+                val (liked, collected, coined) = fetchArchiveRelation(bvid, referer)
+                return@withContext ShortVideoPlay(
+                    url = rankedVideo.first(),
+                    backupUrls = rankedVideo.drop(1),
+                    audioUrl = rankedAudio.first(),
+                    audioBackupUrls = rankedAudio.drop(1),
+                    qualityLabel = bilibiliQualityLabel(dashSelection.qualityId),
+                    width = dashSelection.width,
+                    height = dashSelection.height,
+                    duration = durationSec,
+                    headers = headers,
+                    liked = liked,
+                    coined = coined,
+                    collected = collected,
+                )
+            }
+        }
+
+        // 2. 兜底回退单文件 MP4（fnval=1）
         var durl: JsonArray? = null
         var dataObj: JsonObject? = null
         val paramAttempts = listOf(
-            mapOf("bvid" to bvid, "cid" to cid, "qn" to "80", "fnval" to "1"),
-            mapOf("bvid" to bvid, "cid" to cid, "qn" to "80", "fnval" to "1", "platform" to "html5", "high_quality" to "1"),
+            signWbiParams(mapOf("bvid" to bvid, "cid" to cid, "qn" to "80", "fnval" to "1")),
+            signWbiParams(mapOf("bvid" to bvid, "cid" to cid, "qn" to "80", "fnval" to "1", "platform" to "html5", "high_quality" to "1")),
         )
         for (params in paramAttempts) {
             val payload = runCatching {
@@ -96,11 +131,7 @@ internal class DeviceBilibiliShortVideo(
         val rawUrl = first.bstr("url")
         val rawBackups = (first["backup_url"] as? JsonArray).orEmpty()
             .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
-        val candidates = (listOf(rawUrl) + rawBackups)
-            .filter { it.isNotBlank() }
-            .distinct()
-            .mapIndexed { idx, u -> PlatformLiveStreamCandidate(cdn = "line$idx", url = u, protocol = "mp4") }
-        val ranked = rankLiveCandidatesBySpeed(candidates).map { it.url }
+        val ranked = rankDashUrls(listOf(rawUrl) + rawBackups)
         val bestUrl = ranked.firstOrNull() ?: rawUrl
         val backups = if (ranked.size > 1) ranked.drop(1) else emptyList()
         val durationSec = ((dataObj?.blong("timelength") ?: 0L) / 1000L).toInt().coerceAtLeast(0)
@@ -108,12 +139,22 @@ internal class DeviceBilibiliShortVideo(
         ShortVideoPlay(
             url = bestUrl,
             backupUrls = backups,
+            qualityLabel = bilibiliQualityLabel(dataObj?.bint("quality") ?: 0),
             duration = durationSec,
-            headers = mapOf("Referer" to referer, "User-Agent" to BILI_SHORT_UA),
+            headers = headers,
             liked = liked,
             coined = coined,
             collected = collected,
         )
+    }
+
+    private suspend fun rankDashUrls(urls: List<String>): List<String> {
+        val unique = urls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (unique.size <= 1) return unique
+        val candidates = unique.mapIndexed { idx, u ->
+            PlatformLiveStreamCandidate(cdn = "line$idx", url = u, protocol = "mp4")
+        }
+        return rankLiveCandidatesBySpeed(candidates).map { it.url }
     }
 
     suspend fun comments(item: ShortVideoItem, cursor: String = ""): ShortVideoCommentPage = withContext(Dispatchers.IO) {
@@ -590,6 +631,105 @@ private fun unescapeXmlEntities(text: String): String = text
     .replace("&gt;", ">")
     .replace("&quot;", "\"")
     .replace("&apos;", "'")
+
+internal data class BilibiliDashSelection(
+    val qualityId: Int,
+    val width: Int,
+    val height: Int,
+    val durationSec: Long,
+    val videoUrls: List<String>,
+    val audioUrls: List<String>,
+)
+
+internal fun selectBilibiliDashStreams(dash: JsonObject): BilibiliDashSelection? {
+    val videos = (dash["video"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        .filter { extractDashUrls(it).isNotEmpty() }
+    if (videos.isEmpty()) return null
+    // Android 9 电视无 AV1 硬解：优先选非 AV1（codecid != 13 且非 av01），4K 优先 HEVC，1080P 及以下优先 H.264
+    val nonAv1 = videos.filterNot(::isAv1DashStream)
+    val videoPool = nonAv1.ifEmpty { videos }
+    val bestVideo = videoPool.maxWithOrNull(
+        compareBy<JsonObject>(
+            { it.bint("id") },
+            { dashCodecPriority(it) },
+            { it.blong("bandwidth") },
+        ),
+    ) ?: return null
+
+    val primaryAudios = (dash["audio"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        .filter { extractDashUrls(it).isNotEmpty() }
+    val fallbackAudios = if (primaryAudios.isEmpty()) {
+        ((dash["dolby"] as? JsonObject)?.get("audio") as? JsonArray).orEmpty()
+            .mapNotNull { it as? JsonObject }
+            .filter { extractDashUrls(it).isNotEmpty() }
+    } else {
+        emptyList()
+    }
+    val bestAudio = (primaryAudios.ifEmpty { fallbackAudios })
+        .maxByOrNull { it.blong("bandwidth") } ?: return null
+
+    return BilibiliDashSelection(
+        qualityId = bestVideo.bint("id"),
+        width = bestVideo.bint("width"),
+        height = bestVideo.bint("height"),
+        durationSec = dash.blong("duration"),
+        videoUrls = extractDashUrls(bestVideo),
+        audioUrls = extractDashUrls(bestAudio),
+    )
+}
+
+internal fun bilibiliQualityLabel(qn: Int): String = when (qn) {
+    127 -> "8K"
+    126 -> "杜比视界"
+    125 -> "HDR"
+    120 -> "4K"
+    116 -> "1080P60"
+    112 -> "1080P+"
+    80 -> "1080P"
+    64 -> "720P"
+    32 -> "480P"
+    16 -> "360P"
+    else -> ""
+}
+
+private fun isAv1DashStream(stream: JsonObject): Boolean {
+    val codecId = stream.bint("codecid")
+    val codecs = stream.bstr("codecs").lowercase(Locale.US)
+    return codecId == 13 || codecs.startsWith("av01")
+}
+
+private fun dashCodecPriority(stream: JsonObject): Int {
+    val qn = stream.bint("id")
+    val codecId = stream.bint("codecid")
+    val codecs = stream.bstr("codecs").lowercase(Locale.US)
+    val isHevc = codecId == 12 || codecs.startsWith("hev1") || codecs.startsWith("hvc1")
+    val isAvc = codecId == 7 || codecs.startsWith("avc1")
+    return when {
+        isAv1DashStream(stream) -> 0
+        qn >= 120 -> when {
+            isHevc -> 3
+            isAvc -> 2
+            else -> 1
+        }
+        else -> when {
+            isAvc -> 3
+            isHevc -> 2
+            else -> 1
+        }
+    }
+}
+
+private fun extractDashUrls(stream: JsonObject): List<String> {
+    val out = ArrayList<String>(4)
+    val base = stream.bstr("baseUrl").ifBlank { stream.bstr("base_url") }
+    if (base.isNotEmpty()) out.add(base)
+    val backups = (stream["backupUrl"] as? JsonArray) ?: (stream["backup_url"] as? JsonArray)
+    backups?.forEach { elem ->
+        val url = (elem as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (url.isNotEmpty() && url !in out) out.add(url)
+    }
+    return out
+}
 
 internal fun formatBiliCount(value: Long): String = when {
     value <= 0L -> ""

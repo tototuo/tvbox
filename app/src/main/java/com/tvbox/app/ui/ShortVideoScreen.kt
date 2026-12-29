@@ -63,6 +63,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.tvbox.app.ui.components.LoadingState
@@ -283,12 +285,15 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                 repeatMode = Player.REPEAT_MODE_OFF
             }
     }
-    // 后台预缓存下一条短视频前 2MB 数据流，切下一条几乎 0 等待起播
-    LaunchedEffect(state.shortVideoPrefetchPlay?.url, platform) {
+    // 后台预缓存下一条短视频前 2MB 数据流（DASH 同时预缓存 512KB 音轨），切下一条几乎 0 等待起播
+    LaunchedEffect(state.shortVideoPrefetchPlay?.url, state.shortVideoPrefetchPlay?.audioUrl, platform) {
         val nextPlay = state.shortVideoPrefetchPlay ?: return@LaunchedEffect
         if (nextPlay.url.isBlank() || nextPlay.url == play?.url) return@LaunchedEffect
         val headers = if (nextPlay.headers.isNotEmpty()) nextPlay.headers else streamHeaders
         ShortVideoStreamCache.precache(context, nextPlay.url, headers)
+        if (nextPlay.audioUrl.isNotBlank()) {
+            ShortVideoStreamCache.precache(context, nextPlay.audioUrl, headers, maxBytes = 512L * 1024L)
+        }
     }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -414,12 +419,22 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             player.release()
         }
     }
-    LaunchedEffect(play?.url) {
+    LaunchedEffect(play?.url, play?.audioUrl) {
         if (play == null) {
             player.stop()
             return@LaunchedEffect
         }
-        player.setMediaItem(MediaItem.fromUri(play.url))
+        if (play.audioUrl.isNotBlank()) {
+            val headers = play.headers.ifEmpty { streamHeaders }
+            val progressiveFactory = ProgressiveMediaSource.Factory(
+                ShortVideoStreamCache.dataSourceFactory(context, headers),
+            )
+            val videoSource = progressiveFactory.createMediaSource(MediaItem.fromUri(play.url))
+            val audioSource = progressiveFactory.createMediaSource(MediaItem.fromUri(play.audioUrl))
+            player.setMediaSource(MergingMediaSource(videoSource, audioSource))
+        } else {
+            player.setMediaItem(MediaItem.fromUri(play.url))
+        }
         player.prepare()
         session.play(player)
         if (!session.canPlay) session.preparePlayback(player)
@@ -758,6 +773,9 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = if (play?.collected == true) FontWeight.Bold else FontWeight.Normal,
                                 )
+                            }
+                            if (!play?.qualityLabel.isNullOrBlank()) {
+                                Text(play!!.qualityLabel, color = Color(0xFF7AE2BA), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                             }
                             if (speedIndex != 0) {
                                 Text(formatSpeed(SHORT_VIDEO_SPEEDS[speedIndex]), color = Color(0xFF7AE2BA), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)

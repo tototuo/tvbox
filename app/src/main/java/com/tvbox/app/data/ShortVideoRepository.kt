@@ -65,6 +65,9 @@ data class ShortVideoPage(val items: List<ShortVideoItem> = emptyList(), val cur
 data class ShortVideoPlay(
     val url: String = "",
     val backupUrls: List<String> = emptyList(),
+    val audioUrl: String = "",
+    val audioBackupUrls: List<String> = emptyList(),
+    val qualityLabel: String = "",
     val width: Int = 0,
     val height: Int = 0,
     val duration: Int = 0,

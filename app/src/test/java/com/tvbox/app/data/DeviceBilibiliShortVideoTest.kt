@@ -1,12 +1,46 @@
 package com.tvbox.app.data
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.util.zip.Deflater
 
 class DeviceBilibiliShortVideoTest {
+    @Test
+    fun selectDashStreamsPicksHighestNonAv1VideoAndBestAudio() {
+        val dash = Json.parseToJsonElement(
+            """
+            {
+              "duration": 95,
+              "video": [
+                {"id": 80, "codecid": 13, "codecs": "av01.0.08M.08", "bandwidth": 4000000, "width": 1920, "height": 1080, "baseUrl": "https://v/av1.m4s"},
+                {"id": 80, "codecid": 12, "codecs": "hvc1.1.6.L120.90", "bandwidth": 2500000, "width": 1920, "height": 1080, "baseUrl": "https://v/hevc.m4s"},
+                {"id": 80, "codecid": 7, "codecs": "avc1.640032", "bandwidth": 3000000, "width": 1920, "height": 1080, "baseUrl": "https://v/avc.m4s", "backupUrl": ["https://v/avc-bak.m4s"]},
+                {"id": 64, "codecid": 7, "codecs": "avc1.64001F", "bandwidth": 1500000, "width": 1280, "height": 720, "baseUrl": "https://v/720.m4s"}
+              ],
+              "audio": [
+                {"id": 30216, "bandwidth": 64000, "baseUrl": "https://a/low.m4s"},
+                {"id": 30280, "bandwidth": 192000, "baseUrl": "https://a/high.m4s", "backup_url": ["https://a/high-bak.m4s"]}
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val selected = selectBilibiliDashStreams(dash)
+        assertNotNull(selected)
+        assertEquals(80, selected!!.qualityId)
+        assertEquals(1920, selected.width)
+        assertEquals(1080, selected.height)
+        assertEquals(listOf("https://v/avc.m4s", "https://v/avc-bak.m4s"), selected.videoUrls)
+        assertEquals(listOf("https://a/high.m4s", "https://a/high-bak.m4s"), selected.audioUrls)
+        assertEquals("1080P", bilibiliQualityLabel(selected.qualityId))
+        assertEquals("4K", bilibiliQualityLabel(120))
+    }
+
     @Test
     fun parseDanmakuXmlSupportsPlainAndRawDeflateSortedByTime() {
         val xml = """
