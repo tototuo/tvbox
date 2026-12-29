@@ -1273,10 +1273,6 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                     seekHint = if (enabled) "已开启播完自动连播" else "已切换为单条循环"
                     seekHintCount++
                 },
-                onToggleDanmaku = {
-                    val s = state.appSettings
-                    actions.updateDanmakuSettings(!s.platformLiveDanmakuEnabled, s.danmakuFontSizeSp, s.danmakuAlphaPercent, s.danmakuAreaPercent)
-                },
                 onOpenDanmakuSettings = {
                     moreDrawerVisible = false
                     danmakuSettingsVisible = true
@@ -1650,7 +1646,6 @@ private fun ShortVideoMoreDrawer(
     onSelectQuality: (Int) -> Unit,
     onSelectSpeed: (Int) -> Unit,
     onToggleAutoNext: (Boolean) -> Unit,
-    onToggleDanmaku: () -> Unit,
     onOpenDanmakuSettings: () -> Unit,
     onCoin: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -1742,17 +1737,11 @@ private fun ShortVideoMoreDrawer(
                 item(key = "more_danmaku") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("弹幕", color = Color(0xFFB8C4D8), style = MaterialTheme.typography.bodyMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ShortVideoControlButton(
-                                text = if (state.appSettings.platformLiveDanmakuEnabled) "弹幕：开" else "弹幕：关",
-                                active = state.appSettings.platformLiveDanmakuEnabled,
-                                onClick = onToggleDanmaku,
-                            )
-                            ShortVideoControlButton(
-                                text = "外观设置",
-                                onClick = onOpenDanmakuSettings,
-                            )
-                        }
+                        ShortVideoControlButton(
+                            text = "弹幕设置",
+                            active = state.appSettings.platformLiveDanmakuEnabled,
+                            onClick = onOpenDanmakuSettings,
+                        )
                     }
                 }
             }

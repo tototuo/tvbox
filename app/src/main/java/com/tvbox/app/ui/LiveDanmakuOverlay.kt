@@ -279,11 +279,13 @@ private fun <T> DanmakuOptionRow(
     ) {
         Text(
             text = label,
-            modifier = Modifier.width(88.dp),
+            modifier = Modifier.width(76.dp),
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             options.forEachIndexed { index, (value, title) ->
                 val active = value == selected
                 var focused by remember { mutableStateOf(false) }
@@ -308,10 +310,12 @@ private fun <T> DanmakuOptionRow(
                         .background(bg)
                         .clickable { onSelect(value) }
                         .focusable()
-                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
                     color = fg,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = if (active || focused) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
