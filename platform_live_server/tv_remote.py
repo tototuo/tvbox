@@ -926,7 +926,7 @@ screenImg.addEventListener('load', () => {
   if (screenOn) markActive();
 });
 
-function stopStream(notifyServer = true) {
+function stopStream(notifyServer = true, markIdle = false) {
   screenImg.src = '';
   screenImg.removeAttribute('src');
   if (notifyServer) {
@@ -936,9 +936,13 @@ function stopStream(notifyServer = true) {
       fetch('/v1/remote/stream/stop', { keepalive: true }).catch(() => {});
     }
     if (currentIp) {
-      clearTimeout(idleTimer);
-      dot.className = 'dot idle';
-      statusText.textContent = '待机 · ' + currentIp + '（按键自动连）';
+      if (markIdle) {
+        clearTimeout(idleTimer);
+        dot.className = 'dot idle';
+        statusText.textContent = '待机 · ' + currentIp + '（按键自动连）';
+      } else {
+        markActive();
+      }
     }
   }
 }
@@ -956,19 +960,19 @@ function toggleScreen() {
   if (screenOn) {
     startStream();
   } else {
-    stopStream(true);
+    stopStream(true, false);
   }
 }
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    if (screenOn) stopStream(true);
+    if (screenOn) stopStream(true, true);
   } else if (screenOn) {
     startStream();
   }
 });
 window.addEventListener('pagehide', () => {
-  if (screenOn) stopStream(true);
+  if (screenOn) stopStream(true, true);
 });
 
 function toast(msg) {
