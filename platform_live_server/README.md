@@ -1,70 +1,64 @@
-﻿# TVBox 多平台直播解析服务
+﻿# TVBox 扩展解析与辅助服务
 
-> 此目录保留给旧版 TVBox 和本地开发夹具。五平台直连构建已将平台入口内置，分类、房间列表和公开播放线路由 Android 设备直接请求各平台；该构建不需要填写或启动本服务。
+本服务运行在局域网主机（如 Mac mini / Linux 服务器）上，为 TVBox Fork 提供端侧不便直接处理的扩展能力。视频流仍由电视端直接连接平台 CDN，本服务不转发视频流量。
 
-本服务运行在局域网电脑上，统一为 TVBox 提供斗鱼、虎牙、哔哩哔哩、抖音和快手的分类浏览、房间列表、签名解析与短时播放地址缓存。TVBox 仍直接请求平台 CDN 视频流，电脑服务不转发视频。
+> **端侧直连说明**：B 站（直播 / 扫码登录 / 短视频）、斗鱼、虎牙、快手均已全量迁移到 Android 端侧解析，不再依赖本服务。
 
-完整服务器部署说明见 [DEPLOYMENT.md](DEPLOYMENT.md)。如果服务器主机没有 Python，使用文档中的 Docker 方案；当前版本不能直接执行 `node server.py`，因为 Node.js 只负责斗鱼动态签名，HTTP 服务和五个平台适配器仍由 Python 运行。抖音 `a_bogus` 签名已由同目录的纯 Python 模块 `douyin_sign.py` 计算。
+## 功能组成
 
-平台直播浏览流程统一为“平台 → 一级分类 → 二级分类 → 直播间 → 播放器”。不同平台的签名、Cookie、反盗链和画质选择均封装在服务端适配器中，Android 不需要增加平台专用 UI。
+| 模块 | 文件 | 说明 |
+| --- | --- | --- |
+| 核心服务 | `server.py`、`network.py`、`platform_common.py`、`short_video_base.py` | HTTP 入口、IPv4 优先连接、线路测速与排序、短视频基类 |
+| 抖音 | `douyin_resolver.py`、`douyin_short_video.py`、`douyin_sign.py`、`douyin_login.py` | 抖音直播、短视频、纯 Python `a_bogus` 签名、Playwright 扫码登录 |
+| 小红书 | `xhs_live_resolver.py`、`xhs_short_video.py` | 小红书直播、弹幕桥接与短视频（依赖外部 `Spider_XHS`） |
+| 手机遥控器 | `tv_remote.py`、`bin/scrcpy-server-v2.7`、`remote_icons/` | `/remote` 网页遥控器与 15fps 实时画面预览（默认关闭） |
+| 直播源同步 | `tvbox_live_sync.py`、`live_sync.example.json` | 定时拉取并测速过滤电视直播源，提供 `/tvbox/live.txt` |
 
 ## 运行要求
 
-- Python 3.11 或更高版本
-- Node.js LTS（斗鱼动态签名仍由 Node 执行；抖音 `a_bogus` 已不依赖 Node）
-- 已安装 `requirements.txt` 中的 Python 依赖（当前仅 `requests`）
-
-主机没有 Python 时不需要在主机安装 Python，可使用 Node.js LTS 基础镜像，在 Docker 容器内部运行 Python 虚拟环境。服务器主机只需安装 Docker。
+- **必需**：Python 3.11+、`requests`（见 `requirements.txt`）。核心服务与抖音解析均为纯 Python，**不依赖 Node.js**。
+- **可选依赖**（按需安装）：
+  - **小红书**：外部 `Spider_XHS` 目录 + Node.js（供 `Spider_XHS` 的 `PyExecJS` 执行签名 JS）。
+  - **抖音扫码登录**：`playwright` + `playwright install chromium`。
+  - **手机遥控器**：`adb-shell`，以及本机 `ffmpeg`（画面预览用），并在 `config.json` 中设置 `{"remote": {"enabled": true}}`。
 
 ## 启动
 
-```powershell
+```bash
 cd platform_live_server
-python -m pip install -r requirements.txt
-python server.py --host 0.0.0.0 --port 8868
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python server.py --host 0.0.0.0 --port 8868 --cache-seconds 30 --timeout 10
 ```
 
-Docker 运行方式和 systemd 常驻配置请参阅 [DEPLOYMENT.md](DEPLOYMENT.md)。
+在 TVBox 设置中填写局域网服务地址（不要填 `127.0.0.1`），例如：`http://192.168.1.3:8868`。
 
-TVBox 和服务端必须网络可达。构建或设置服务地址时使用服务端局域网、VPN 或 HTTPS 地址，例如：
+完整部署说明（Docker / systemd / launchd / 排查）见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
-```text
-TVBOX_PLATFORM_LIVE_SERVICE_URL=http://20.205.10.127:8868
-```
-
-不要填写 `localhost` 或 `127.0.0.1`。Windows 防火墙如提示是否允许 Python 访问网络，请仅勾选“专用网络”。
-
-## 可选平台配置
-
-默认不要求 Cookie。只有遇到平台风控、登录限制或播放接口拒绝时，才在启动服务的电脑上配置：
-
-```text
-TVBOX_PLATFORM_LIVE_BILIBILI_COOKIE
-TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE
-TVBOX_PLATFORM_LIVE_KUAISHOU_COOKIE
-TVBOX_PLATFORM_LIVE_KUAISHOU_KWW
-TVBOX_PLATFORM_LIVE_HUYA_COOKIE
-```
-
-Cookie 只保存在电脑服务端进程内，不返回到 API 响应、日志或 TVBox 设置。快手未显式配置 `KWW` 时，会从 Cookie 中的 `kwfv1` 自动生成 `Kww` 请求头；抖音未配置 Cookie 时使用参考项目的 `ttwid` 兜底值。
-
-## 接口
+## 主要接口
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /health` | 服务状态与版本 |
-| `GET /v1/live/catalog` | 兼容旧版的斗鱼测试频道目录 |
-| `GET /v1/live/sites` | 五个平台列表 |
-| `GET /v1/live/categories?site=douyu` | 指定平台的一级、二级分类树 |
-| `GET /v1/live/rooms?site=douyu&categoryId=183&page=1` | 指定二级分类的直播间分页 |
-| `GET /v1/live/resolve?site=douyu&roomId=36252` | 返回最高画质、请求头和多条候选线路 |
+| `GET /health` | 服务健康检查与版本 |
+| `GET /v1/live/sites` | 服务端提供的直播平台列表（`douyin`、`xhs`） |
+| `GET /v1/live/categories?site=douyin\|xhs` | 指定平台的一级、二级分类树 |
+| `GET /v1/live/rooms?site=douyin&categoryId=...&page=1` | 分类直播间分页 |
+| `GET /v1/live/resolve?site=douyin&roomId=...` | 解析最高画质、请求头与测速排序后的候选线路 |
+| `GET /v1/live/rooms/status?items=douyin:123,...` | 批量查询直播间开播状态 |
+| `GET /v1/douyin/*`、`GET /v1/xhs/*` | 抖音 / 小红书短视频与登录接口 |
+| `GET /tvbox/live.txt` | 电视直播源同步输出（配置 `live_sync.json` 后启用） |
+| `GET /remote` | 网页电视遥控器（开启 `remote.enabled` 后启用） |
 
-`resolve` 响应继续包含旧版的 `quality`、`protocol`、`url`、`headers` 字段，同时提供 `streams` 数组。`streams` 按平台优先级排列，Android 可在当前线路失败时继续使用下一条线路。缓存键为 `(site, room_id)`，因此不同平台的相同房间号不会互相覆盖。
+## 可选环境变量
+
+- `TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE`：抖音 Cookie 兜底（扫码登录保存的 `douyin_cookie.txt` 优先）。
+- `TVBOX_ALLOW_IPV6=1`：关闭默认 IPv4 优先策略，改用系统默认解析顺序。
+- `TVBOX_REMOTE_ENABLED=1`：覆盖 `config.json` 强制开启遥控器。
+- `TVBOX_REMOTE_SUBNET=192.168.1`：遥控器自动探测电视 ADB 端口的局域网网段。
 
 ## 测试
 
-```powershell
-python -m unittest discover -s platform_live_server -p 'test_*.py' -v
+```bash
+cd platform_live_server
+python3 -m unittest discover -s . -p 'test_*.py' -v
 ```
-
-服务端只解析和缓存临时地址，视频流由 Android 设备直接请求平台 CDN。请以普通用户运行服务，不要在未加认证与 HTTPS 的情况下开放公网端口。
