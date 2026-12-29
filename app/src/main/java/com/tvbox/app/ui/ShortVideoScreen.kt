@@ -396,6 +396,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         runCatching { focus.requestFocus() }
     }
 
+    val currentItemState by rememberUpdatedState(item)
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
@@ -404,6 +405,10 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED && session.canPlay) {
+                    currentItemState?.let { endedItem ->
+                        val dur = player.duration.coerceAtLeast(durationMs)
+                        actions.saveShortVideoProgress(endedItem, dur, dur, completed = true)
+                    }
                     if (autoNextEnabled) {
                         actions.switchShortVideo(1)
                     } else {
@@ -417,6 +422,17 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         onDispose {
             player.removeListener(listener)
             player.release()
+        }
+    }
+    // 切走视频或退出短视频页时保存当前进度（所有平台本地记忆 + B站同步云端）
+    DisposableEffect(item?.id) {
+        val trackedItem = item
+        onDispose {
+            if (trackedItem != null) {
+                val pos = runCatching { player.currentPosition }.getOrDefault(positionMs).coerceAtLeast(0L)
+                val dur = runCatching { player.duration }.getOrDefault(durationMs).coerceAtLeast(0L)
+                actions.saveShortVideoProgress(trackedItem, pos, dur)
+            }
         }
     }
     LaunchedEffect(play?.url, play?.audioUrl) {
@@ -434,6 +450,15 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             player.setMediaSource(MergingMediaSource(videoSource, audioSource))
         } else {
             player.setMediaItem(MediaItem.fromUri(play.url))
+        }
+        val resumeMs = play.resumePositionMs
+        if (resumeMs >= 3_000L) {
+            player.seekTo(resumeMs)
+            positionMs = resumeMs
+            seekHint = "已续播至 ${formatClock(resumeMs)}"
+            seekHintCount++
+        } else {
+            positionMs = 0L
         }
         player.prepare()
         session.play(player)
@@ -774,8 +799,8 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                                     fontWeight = if (play?.collected == true) FontWeight.Bold else FontWeight.Normal,
                                 )
                             }
-                            if (!play?.qualityLabel.isNullOrBlank()) {
-                                Text(play!!.qualityLabel, color = Color(0xFF7AE2BA), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            play?.qualityLabel?.takeIf { it.isNotBlank() }?.let { label ->
+                                Text(label, color = Color(0xFF7AE2BA), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                             }
                             if (speedIndex != 0) {
                                 Text(formatSpeed(SHORT_VIDEO_SPEEDS[speedIndex]), color = Color(0xFF7AE2BA), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)

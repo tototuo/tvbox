@@ -2,6 +2,8 @@ package com.tvbox.app.data
 
 import com.tvbox.app.domain.PlatformLiveStreamCandidate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -88,7 +90,12 @@ internal class DeviceBilibiliShortVideo(
             if (rankedVideo.isNotEmpty() && rankedAudio.isNotEmpty()) {
                 val durationSec = ((dashData.blong("timelength")).takeIf { it > 0L }
                     ?: (dashSelection.durationSec * 1000L)).let { (it / 1000L).toInt().coerceAtLeast(0) }
-                val (liked, collected, coined) = fetchArchiveRelation(bvid, referer)
+                val (relation, resumeMs) = coroutineScope {
+                    val relDeferred = async { fetchArchiveRelation(bvid, referer) }
+                    val posDeferred = async { fetchLastPlayTimeMs(bvid, cid, durationSec, referer) }
+                    relDeferred.await() to posDeferred.await()
+                }
+                val (liked, collected, coined) = relation
                 return@withContext ShortVideoPlay(
                     url = rankedVideo.first(),
                     backupUrls = rankedVideo.drop(1),
@@ -98,6 +105,7 @@ internal class DeviceBilibiliShortVideo(
                     width = dashSelection.width,
                     height = dashSelection.height,
                     duration = durationSec,
+                    resumePositionMs = resumeMs,
                     headers = headers,
                     liked = liked,
                     coined = coined,
@@ -135,12 +143,18 @@ internal class DeviceBilibiliShortVideo(
         val bestUrl = ranked.firstOrNull() ?: rawUrl
         val backups = if (ranked.size > 1) ranked.drop(1) else emptyList()
         val durationSec = ((dataObj?.blong("timelength") ?: 0L) / 1000L).toInt().coerceAtLeast(0)
-        val (liked, collected, coined) = fetchArchiveRelation(bvid, referer)
+        val (relation, resumeMs) = coroutineScope {
+            val relDeferred = async { fetchArchiveRelation(bvid, referer) }
+            val posDeferred = async { fetchLastPlayTimeMs(bvid, cid, durationSec, referer) }
+            relDeferred.await() to posDeferred.await()
+        }
+        val (liked, collected, coined) = relation
         ShortVideoPlay(
             url = bestUrl,
             backupUrls = backups,
             qualityLabel = bilibiliQualityLabel(dataObj?.bint("quality") ?: 0),
             duration = durationSec,
+            resumePositionMs = resumeMs,
             headers = headers,
             liked = liked,
             coined = coined,
@@ -262,19 +276,32 @@ internal class DeviceBilibiliShortVideo(
         }
     }
 
-    suspend fun reportHistory(item: ShortVideoItem) = withContext(Dispatchers.IO) {
+    suspend fun reportHistory(item: ShortVideoItem, progressSeconds: Long = 0L) = withContext(Dispatchers.IO) {
         val bvid = item.id.trim()
         val csrf = csrfToken()
         if (bvid.isEmpty() || csrf.isBlank()) return@withContext
         val (aid, cid) = runCatching { splitToken(bvid, item.xsecToken) }.getOrNull() ?: return@withContext
         if (aid.isBlank() || cid.isBlank()) return@withContext
+        val progress = progressSeconds.coerceAtLeast(0L).toString()
         runCatching {
             postForm(
                 "https://api.bilibili.com/x/v2/history/report",
-                mapOf("aid" to aid, "cid" to cid, "progress" to "0", "platform" to "web", "csrf" to csrf),
+                mapOf("aid" to aid, "cid" to cid, "progress" to progress, "platform" to "web", "csrf" to csrf),
                 referer = "https://www.bilibili.com/video/$bvid/",
             )
         }
+    }
+
+    private suspend fun fetchLastPlayTimeMs(bvid: String, cid: String, durationSec: Int, referer: String): Long {
+        if (biliCookieValue("SESSDATA").isBlank()) return 0L
+        return runCatching {
+            val signed = signWbiParams(mapOf("bvid" to bvid, "cid" to cid))
+            val payload = getJson("https://api.bilibili.com/x/player/wbi/v2", params = signed, referer = referer)
+            val data = payload["data"] as? JsonObject ?: return@runCatching 0L
+            val lastCid = data.bstr("last_play_cid")
+            if (lastCid.isNotBlank() && lastCid != "0" && lastCid != cid) return@runCatching 0L
+            sanitizeResumePositionMs(data.blong("last_play_time"), durationSec)
+        }.getOrDefault(0L)
     }
 
     suspend fun danmaku(item: ShortVideoItem): List<ShortVideoDanmakuItem> = withContext(Dispatchers.IO) {
@@ -676,6 +703,15 @@ internal fun selectBilibiliDashStreams(dash: JsonObject): BilibiliDashSelection?
         videoUrls = extractDashUrls(bestVideo),
         audioUrls = extractDashUrls(bestAudio),
     )
+}
+
+internal fun sanitizeResumePositionMs(rawMs: Long, durationSec: Int): Long {
+    if (rawMs < 3_000L) return 0L
+    if (durationSec > 0) {
+        val maxResumeMs = durationSec * 1000L - 5_000L
+        if (maxResumeMs < 3_000L || rawMs >= maxResumeMs) return 0L
+    }
+    return rawMs
 }
 
 internal fun bilibiliQualityLabel(qn: Int): String = when (qn) {

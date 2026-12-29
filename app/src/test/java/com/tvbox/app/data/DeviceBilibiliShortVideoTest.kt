@@ -42,6 +42,14 @@ class DeviceBilibiliShortVideoTest {
     }
 
     @Test
+    fun sanitizeResumePositionDropsTooEarlyAndNearEnd() {
+        assertEquals(0L, sanitizeResumePositionMs(2_500L, 120))
+        assertEquals(45_000L, sanitizeResumePositionMs(45_000L, 120))
+        assertEquals(0L, sanitizeResumePositionMs(116_000L, 120))
+        assertEquals(30_000L, sanitizeResumePositionMs(30_000L, 0))
+    }
+
+    @Test
     fun parseDanmakuXmlSupportsPlainAndRawDeflateSortedByTime() {
         val xml = """
             <?xml version="1.0" encoding="UTF-8"?>

@@ -458,6 +458,7 @@ class TvBoxViewModel(
     private var shortVideoHistoryJob: Job? = null
     private var savedShortVideoFeed: SavedShortVideoFeed? = null
     private val shortVideoPlayCache = mutableMapOf<String, ShortVideoPlay>() // 笔记 id → 播放地址（预取下一条）
+    private val shortVideoPositionsMs = LinkedHashMap<String, Long>() // "${platform.id}:${item.id}" → 上次播放进度（ms）
     private val historyWriteMutex = Mutex()
     private var aiJob: Job? = null
     private var aiLookupJob: Job? = null
@@ -1053,6 +1054,42 @@ class TvBoxViewModel(
         }
     }
 
+    /** 保存短视频播放进度：所有平台写入本地会话记忆，B站同步上报真实进度到云端。 */
+    fun saveShortVideoProgress(
+        item: ShortVideoItem,
+        positionMs: Long,
+        durationMs: Long,
+        completed: Boolean = false,
+    ) {
+        val platform = _state.value.shortVideoPlatform
+        val key = "${platform.id}:${item.id}"
+        val finished = completed || (durationMs > 0L && positionMs >= durationMs - 5_000L)
+        if (finished) {
+            shortVideoPositionsMs.remove(key)
+            val reportSec = if (durationMs > 0L) durationMs / 1000L else positionMs / 1000L
+            if (reportSec > 0L) reportShortVideoHistory(item, platform, reportSec)
+            return
+        }
+        if (positionMs < 3_000L) return
+        shortVideoPositionsMs.remove(key)
+        shortVideoPositionsMs[key] = positionMs
+        if (shortVideoPositionsMs.size > 200) {
+            shortVideoPositionsMs.keys.firstOrNull()?.let(shortVideoPositionsMs::remove)
+        }
+        reportShortVideoHistory(item, platform, positionMs / 1000L)
+    }
+
+    private fun withSavedShortVideoResume(
+        item: ShortVideoItem,
+        platform: ShortVideoPlatform,
+        play: ShortVideoPlay,
+    ): ShortVideoPlay {
+        val key = "${platform.id}:${item.id}"
+        val localMs = shortVideoPositionsMs[key]
+        val resumeMs = localMs ?: play.resumePositionMs
+        return if (resumeMs == play.resumePositionMs) play else play.copy(resumePositionMs = resumeMs)
+    }
+
     private fun resolveCurrentShortVideo() {
         val state = _state.value
         val item = state.shortVideos.getOrNull(state.shortVideoIndex) ?: return
@@ -1061,8 +1098,9 @@ class TvBoxViewModel(
         val platform = state.shortVideoPlatform
         loadShortVideoDanmaku(item, platform)
         shortVideoPlayCache[item.id]?.let { cached ->
-            _state.update { it.copy(shortVideoPlay = cached) }
-            reportShortVideoHistory(item, platform)
+            val playWithResume = withSavedShortVideoResume(item, platform, cached)
+            _state.update { it.copy(shortVideoPlay = playWithResume) }
+            reportShortVideoHistory(item, platform, playWithResume.resumePositionMs / 1000L)
             prefetchShortVideo(state.shortVideoIndex + 1)
             return
         }
@@ -1071,8 +1109,9 @@ class TvBoxViewModel(
                 .onSuccess { play ->
                     shortVideoPlayCache[item.id] = play
                     if (_state.value.shortVideos.getOrNull(_state.value.shortVideoIndex)?.id == item.id) {
-                        _state.update { it.copy(shortVideoPlay = play, shortVideoError = null) }
-                        reportShortVideoHistory(item, platform)
+                        val playWithResume = withSavedShortVideoResume(item, platform, play)
+                        _state.update { it.copy(shortVideoPlay = playWithResume, shortVideoError = null) }
+                        reportShortVideoHistory(item, platform, playWithResume.resumePositionMs / 1000L)
                     }
                     prefetchShortVideo(_state.value.shortVideoIndex + 1)
                 }
@@ -1083,11 +1122,15 @@ class TvBoxViewModel(
         }
     }
 
-    private fun reportShortVideoHistory(item: ShortVideoItem, platform: ShortVideoPlatform) {
+    private fun reportShortVideoHistory(
+        item: ShortVideoItem,
+        platform: ShortVideoPlatform,
+        progressSeconds: Long = 0L,
+    ) {
         if (!platform.supportsHistoryReport) return
         val serviceUrl = effectivePlatformLiveServiceUrl
         viewModelScope.launch {
-            runCatching { shortVideoRepository.reportHistory(serviceUrl, item, platform) }
+            runCatching { shortVideoRepository.reportHistory(serviceUrl, item, platform, progressSeconds) }
         }
     }
 

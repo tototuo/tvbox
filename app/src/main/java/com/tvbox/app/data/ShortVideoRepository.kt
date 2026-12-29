@@ -21,8 +21,13 @@ interface ShortVideoRepository {
     suspend fun comments(serviceUrl: String, item: ShortVideoItem, cursor: String, platform: ShortVideoPlatform): ShortVideoCommentPage
     /** action：like / unlike / collect / uncollect / triple */
     suspend fun interact(serviceUrl: String, item: ShortVideoItem, action: String, platform: ShortVideoPlatform)
-    /** 上报播放历史（平台不支持时自动跳过）。 */
-    suspend fun reportHistory(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform) {}
+    /** 上报播放历史与进度（单位：秒，平台不支持时自动跳过）。 */
+    suspend fun reportHistory(
+        serviceUrl: String,
+        item: ShortVideoItem,
+        platform: ShortVideoPlatform,
+        progressSeconds: Long = 0L,
+    ) {}
     /** 拉取视频时间轴弹幕（平台不支持时返回空列表）。 */
     suspend fun danmaku(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform): List<ShortVideoDanmakuItem> = emptyList()
     /** 拉取账号观看历史列表（平台不支持时返回空页）。 */
@@ -71,6 +76,7 @@ data class ShortVideoPlay(
     val width: Int = 0,
     val height: Int = 0,
     val duration: Int = 0,
+    val resumePositionMs: Long = 0L,
     val headers: Map<String, String> = emptyMap(),
     // 自己是否已点赞 / 投币 / 收藏，以及点赞数、收藏数（可能是“1.2万”这种文字）
     val liked: Boolean = false,
@@ -190,9 +196,14 @@ class DefaultShortVideoRepository internal constructor(
         get(serviceUrl, platform.interactPath(item, action, ::encode))
     }
 
-    override suspend fun reportHistory(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform) {
+    override suspend fun reportHistory(
+        serviceUrl: String,
+        item: ShortVideoItem,
+        platform: ShortVideoPlatform,
+        progressSeconds: Long,
+    ) {
         if (platform == ShortVideoPlatform.Bilibili && bilibiliClient != null) {
-            bilibiliClient.reportHistory(item)
+            bilibiliClient.reportHistory(item, progressSeconds)
             return
         }
         val path = platform.historyReportPath(item, ::encode) ?: return
