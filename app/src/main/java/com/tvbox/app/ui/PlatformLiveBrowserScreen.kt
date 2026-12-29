@@ -191,7 +191,7 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                 }
             },
         ) {
-            val usePlatformRail = cinema && maxWidth >= 620.dp
+            val usePlatformRail = false
             Row(Modifier.fillMaxSize()) {
                 if (usePlatformRail) {
                     PlatformLiveSiteRail(state, favorites, favoriteFocus, siteFocusRequesters, onSite, onFavorites)
@@ -201,23 +201,43 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                     state = state,
                     actions = actions,
                     favoritesMode = favorites,
-                    modifier = Modifier.weight(1f).fillMaxHeight().padding(start = if (usePlatformRail) 16.dp else 0.dp),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                     restoreRoomFocus = restoreRoomFocus,
                 ) {
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // 顶栏（与短视频浏览页统一）：左侧标题 + 平台 Tab（含 1~9/0 快捷键），右侧搜索与账号
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if (cinema) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("TVBox", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                                    Box(Modifier.padding(horizontal = 12.dp).width(1.dp).height(18.dp).background(TvColors.Border))
-                                    Text("直播", style = MaterialTheme.typography.titleMedium, color = TvColors.TextSecondary)
+                            Text(
+                                text = "直播",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            val siteRow = rememberLazyListState()
+                            val activeSiteId = state.platformLiveSelectedSite?.id
+                            LazyRow(
+                                modifier = Modifier.weight(1f).focusGroup(),
+                                state = siteRow,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                itemsIndexed(state.platformLiveSites, key = { _, site -> site.id }) { index, site ->
+                                    val requester = siteFocusRequesters.getOrPut(site.id) { FocusRequester() }
+                                    PlatformLiveOption(
+                                        text = site.name,
+                                        selected = !favorites && site.id == activeSiteId,
+                                        modifier = Modifier.focusRequester(requester),
+                                        platform = true,
+                                        shortcutKey = (index + 1).takeIf { it <= 9 },
+                                        onClick = { onSite(site) },
+                                    )
                                 }
-                            } else {
-                                Text("直播", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                                item(key = "favorites_tab") {
+                                    PlatformLiveFavoriteOption(favorites, favoriteFocus, onFavorites)
+                                }
                             }
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -232,19 +252,28 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                                     )
                                 }
                                 PlatformLiveOption(
-                                    text = "账号管理",
+                                    text = "账号",
                                     selected = accountsVisible,
                                     onClick = { accountsVisible = true },
                                 )
-                                if (!usePlatformRail) PlatformLiveFavoriteOption(favorites, favoriteFocus, onFavorites)
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
-                        if (!usePlatformRail && state.platformLiveSites.isNotEmpty()) {
-                            PlatformLiveSiteTabs(state, favorites, siteFocusRequesters, onSite)
-                            Spacer(Modifier.height(12.dp))
+                        if (!favorites && state.platformLiveParentCategories.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().focusGroup(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (state.platformLiveParentCategories.size > 1) {
+                                    PlatformLiveGroupMenu(
+                                        state.platformLiveParentCategories,
+                                        state.platformLiveSelectedParentCategory,
+                                        onSelect = onGroup,
+                                    )
+                                }
+                                PlatformLiveCategoryTabs(state, onCategory, Modifier.weight(1f))
+                            }
                         }
-                        PlatformLiveBrowseFilters(state, actions, cinema, favorites, onGroup, onCategory)
                     }
                 }
             }

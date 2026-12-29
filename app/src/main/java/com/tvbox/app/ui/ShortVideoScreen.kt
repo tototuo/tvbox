@@ -89,6 +89,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.tvbox.app.ui.components.LoadingState
 import com.tvbox.app.ui.components.PageSurface
+import com.tvbox.app.ui.components.ShortcutKeyLabel
 import com.tvbox.app.ui.components.tvFocusScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -175,7 +176,26 @@ private fun ShortVideoBrowserScreen(state: TvBoxUiState, actions: TvBoxViewModel
             }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                // 搜索输入态不拦截数字键，允许输入数字关键词；其余状态按 1/2/3 快速切换短视频平台
+                if (searchMode || state.shortVideoHistoryVisible) return@onPreviewKeyEvent false
+                val digit = when (event.nativeKeyEvent.keyCode) {
+                    in AndroidKeyEvent.KEYCODE_1..AndroidKeyEvent.KEYCODE_9 ->
+                        event.nativeKeyEvent.keyCode - AndroidKeyEvent.KEYCODE_0
+                    in AndroidKeyEvent.KEYCODE_NUMPAD_1..AndroidKeyEvent.KEYCODE_NUMPAD_9 ->
+                        event.nativeKeyEvent.keyCode - AndroidKeyEvent.KEYCODE_NUMPAD_0
+                    else -> return@onPreviewKeyEvent false
+                }
+                val target = ShortVideoPlatform.all.getOrNull(digit - 1) ?: return@onPreviewKeyEvent false
+                if (event.type == KeyEventType.KeyUp) {
+                    actions.openShortVideoPlatform(target)
+                }
+                true
+            },
+    ) {
         PageSurface { padding ->
             Column(
                 modifier = Modifier
@@ -222,6 +242,7 @@ private fun ShortVideoBrowserScreen(state: TvBoxUiState, actions: TvBoxViewModel
                                 ShortVideoControlButton(
                                     text = p.displayName,
                                     active = p == platform,
+                                    shortcutKey = idx + 1,
                                     onClick = { actions.openShortVideoPlatform(p) },
                                     modifier = if (idx == 0) Modifier.focusRequester(firstTabFocus) else Modifier,
                                 )
@@ -1329,6 +1350,7 @@ private fun ShortVideoControlButton(
     modifier: Modifier = Modifier,
     active: Boolean = false,
     activeColor: Color = Color(0xFF7AE2BA),
+    shortcutKey: Int? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -1344,8 +1366,7 @@ private fun ShortVideoControlButton(
         active -> activeColor
         else -> Color.White
     }
-    Text(
-        text = text,
+    Row(
         modifier = modifier
             .tvFocusScale(shape = shape)
             .clip(shape)
@@ -1377,10 +1398,20 @@ private fun ShortVideoControlButton(
             .clickable(onClick = onClick)
             .focusable()
             .padding(horizontal = 14.dp, vertical = 8.dp),
-        color = fg,
-        style = MaterialTheme.typography.bodyMedium,
-        fontWeight = if (focused || active) FontWeight.Bold else FontWeight.Medium,
-    )
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            color = fg,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (focused || active) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
+        if (shortcutKey != null) {
+            ShortcutKeyLabel(shortcutKey)
+        }
+    }
 }
 
 @Composable
