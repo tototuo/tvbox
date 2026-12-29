@@ -170,10 +170,11 @@ class MainActivity : ComponentActivity() {
 
     /** 主屏「接下来播放」点进来：tvbox://resume?line=…&id=…，从上次的线路、集数、进度接着播。 */
     private fun handleWatchNextIntent(intent: Intent?) {
-        val uri = intent?.data ?: return
-        if (uri.scheme != "tvbox" || uri.host != "resume") return
-        val line = uri.getQueryParameter("line").orEmpty()
-        val id = uri.getQueryParameter("id")?.toIntOrNull() ?: return
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        if (uri.scheme != "tvbox" || uri.authority != "resume" || !uri.path.isNullOrEmpty()) return
+        val line = uri.getQueryParameter("line")?.takeIf { it.isNotBlank() } ?: return
+        val id = uri.getQueryParameter("id")?.toIntOrNull()?.takeIf { it > 0 } ?: return
         viewModel.resumeFromWatchNext(line, id)
     }
 
@@ -574,8 +575,10 @@ private class TvBoxViewModelFactory(
             playbackHealthRepository = SharedPlaybackHealthRepository(activity.applicationContext),
             liveRepository = DefaultLiveRepository(subscriptionCache = createTvSubscriptionCache(activity.applicationContext)),
             liveLinePreferences = LiveLinePreferences(activity.applicationContext),
-            // 历史同步到 Android TV 主屏「接下来播放」
-            historyRepository = WatchNextHistoryRepository(activity.applicationContext, SharedHistoryRepository(activity.applicationContext)),
+            historyRepository = WatchNextHistoryRepository.forDevice(
+                activity.applicationContext,
+                SharedHistoryRepository(activity.applicationContext),
+            ),
             platformLiveFavoritesRepository = SharedPlatformLiveFavoritesRepository(activity.applicationContext),
             shortVideoRepository = DefaultShortVideoRepository(
                 bilibiliClient = DeviceBilibiliShortVideo(SharedBilibiliCookieStore(appContext)),

@@ -8,6 +8,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.aspectRatio
@@ -856,7 +857,8 @@ private fun PlatformLivePlayerScreen(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(if (mobile) 16.dp else 28.dp)
-                    .onFocusChanged { badgeFocused = it.hasFocus },
+                    .onFocusChanged { badgeFocused = it.hasFocus }
+                    .focusGroup(),
             )
         }
         if (infoOpen) {

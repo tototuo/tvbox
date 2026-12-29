@@ -98,49 +98,6 @@ internal class DeviceHuyaResolver(
     }
 }
 
-internal fun buildHuyaMpAntiCode(
-    streamName: String,
-    antiCode: String,
-    uid: Long,
-    nowMs: Long = System.currentTimeMillis(),
-): String {
-    val values = parseQueryMap(antiCode)
-    val fmEncoded = values["fm"] ?: throw IOException("虎牙 mp anti-code 缺少 fm")
-    val fmBytes = try {
-        Base64.decode(fmEncoded, Base64.DEFAULT)
-    } catch (_: Throwable) {
-        java.util.Base64.getDecoder().decode(fmEncoded)
-    }
-    val fm = String(fmBytes, Charsets.UTF_8)
-    val wsTime = ((nowMs / 1000L) + 21600L).toString(16)
-    val seqId = (uid + nowMs).toString()
-    val ctype = values["ctype"].orEmpty().ifBlank { "tars_mp" }
-    val fs = values["fs"].orEmpty().ifBlank { "bgct" }
-    val t = values["t"].orEmpty().ifBlank { "102" }
-    val h1 = huyaMd5Hex("$seqId|$ctype|$t")
-    val raw = fm
-        .replace("\$0", uid.toString())
-        .replace("\$1", streamName)
-        .replace("\$2", h1)
-        .replace("\$3", wsTime)
-    val wsSecret = huyaMd5Hex(raw)
-    val params = linkedMapOf(
-        "wsSecret" to wsSecret,
-        "wsTime" to wsTime,
-        "seqid" to seqId,
-        "ctype" to ctype,
-        "ver" to "1",
-        "fs" to fs,
-        "t" to t,
-        "u" to uid.toString(),
-        "sdk_sid" to nowMs.toString(),
-        "codec" to "264",
-    )
-    return params.entries.joinToString("&") { (k, v) ->
-        "$k=${URLEncoder.encode(v, "UTF-8")}"
-    }
-}
-
 private fun resolveHuyaMpQuality(liveData: JsonObject?, json: Json): String {
     if (liveData == null) return "原画"
     val rawRatesElement = liveData["bitRateInfo"]

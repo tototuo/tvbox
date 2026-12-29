@@ -1,132 +1,171 @@
 package com.tvbox.app.data
 
-import android.annotation.SuppressLint
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.tv.TvContract
+import android.media.tv.TvContract.WatchNextPrograms
 import android.net.Uri
+import android.provider.BaseColumns
 import android.util.Log
-import androidx.tvprovider.media.tv.TvContractCompat
-import androidx.tvprovider.media.tv.WatchNextProgram
 import com.tvbox.app.domain.WatchHistoryItem
+import com.tvbox.app.domain.continueWatching
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/**
- * 观看历史 → Android TV 主屏「接下来播放」（Watch Next）。
- *
- * 包在原来的历史仓库外面：每次保存进度 / 清空历史后，把最近看的几部片同步到系统的 Watch Next 行；
- * 主屏上点一条会用 tvbox://resume?line=…&id=… 打开 App，从上次的线路、集数、进度接着播。
- * 系统只让每个 App 读写自己写进去的条目，用 internalProviderId（线路:影片 id）对应。
- */
-class WatchNextHistoryRepository(
-    context: Context,
+internal class WatchNextHistoryRepository(
     private val delegate: HistoryRepository,
+    private val synchronizer: WatchNextSynchronizer,
 ) : HistoryRepository {
-    private val appContext = context.applicationContext
-    private val lastSynced = mutableMapOf<String, Pair<Int, Long>>() // key → (集数, 进度)，进度变化不大就不重写
+    private val mutex = Mutex()
+    private var reportedError = false
 
-    override suspend fun getHistory(): List<WatchHistoryItem> {
-        val history = delegate.getHistory()
-        sync(history) // 启动读历史时也同步一次，已有的观看历史马上出现在主屏；没变化的条目会跳过
-        return history
-    }
+    override suspend fun getHistory() = change { getHistory() }
+    override suspend fun saveProgress(item: WatchHistoryItem) = change { saveProgress(item) }
+    override suspend fun deleteItem(item: WatchHistoryItem) = change { deleteItem(item) }
+    override suspend fun clearHistory() = change { clearHistory() }
 
-    override suspend fun saveProgress(item: WatchHistoryItem): List<WatchHistoryItem> {
-        val history = delegate.saveProgress(item)
-        sync(history)
-        return history
-    }
-
-    override suspend fun deleteItem(item: WatchHistoryItem): List<WatchHistoryItem> {
-        val history = delegate.deleteItem(item)
-        sync(history) // 主屏「接下来播放」里也一起删掉
-        return history
-    }
-
-    override suspend fun clearHistory(): List<WatchHistoryItem> {
-        val history = delegate.clearHistory()
-        sync(history)
-        return history
-    }
-
-    private suspend fun sync(history: List<WatchHistoryItem>) = withContext(Dispatchers.IO) {
-        runCatching { syncNow(history) }
-            .onFailure { Log.w(TAG, "同步主屏「接下来播放」失败", it) } // 不支持的设备 / 权限问题都不影响看片
-    }
-
-    @SuppressLint("RestrictedApi")
-    private fun syncNow(history: List<WatchHistoryItem>) {
-        val wanted = history.sortedByDescending { it.updatedAtEpochMs }.take(MAX_ITEMS).associateBy { it.watchNextKey() }
-        val existing = queryOwnPrograms() // key → 系统里的行 id
-        // 历史里已经没有的（被清空 / 挤出最近 N 部）从主屏删掉
-        existing.filterKeys { it !in wanted }.forEach { (key, id) ->
-            appContext.contentResolver.delete(TvContractCompat.buildWatchNextProgramUri(id), null, null)
-            lastSynced.remove(key)
-        }
-        wanted.forEach { (key, item) ->
-            val id = existing[key]
-            val previous = lastSynced[key]
-            if (id != null && previous != null && previous.first == item.episodeIndex &&
-                kotlin.math.abs(previous.second - item.positionMs) < MIN_POSITION_CHANGE_MS
-            ) {
-                return@forEach
-            }
-            val values = buildProgram(item).toContentValues()
-            if (id == null) {
-                appContext.contentResolver.insert(TvContractCompat.WatchNextPrograms.CONTENT_URI, values)
-            } else {
-                appContext.contentResolver.update(TvContractCompat.buildWatchNextProgramUri(id), values, null, null)
-            }
-            lastSynced[key] = item.episodeIndex to item.positionMs
-        }
-    }
-
-    @SuppressLint("RestrictedApi")
-    private fun queryOwnPrograms(): Map<String, Long> {
-        val result = mutableMapOf<String, Long>()
-        appContext.contentResolver.query(
-            TvContractCompat.WatchNextPrograms.CONTENT_URI,
-            arrayOf(TvContractCompat.WatchNextPrograms._ID, TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID),
-            null, null, null,
-        )?.use { cursor ->
-            while (cursor.moveToNext()) {
-                val key = cursor.getString(1) ?: continue
-                result[key] = cursor.getLong(0)
+    private suspend fun change(operation: suspend HistoryRepository.() -> List<WatchHistoryItem>) = mutex.withLock {
+        val history = delegate.operation()
+        withContext(Dispatchers.IO) {
+            try {
+                synchronizer.sync(history)
+                reportedError = false
+            } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
+                if (!reportedError) Log.w("TVBoxWatchNext", "Could not synchronize Watch Next", error)
+                reportedError = true
             }
         }
-        return result
-    }
-
-    @SuppressLint("RestrictedApi")
-    private fun buildProgram(item: WatchHistoryItem): WatchNextProgram {
-        val description = listOf(item.episodeTitle, item.sourceName, item.apiLineName).filter { it.isNotBlank() }.joinToString(" · ")
-        return WatchNextProgram.Builder()
-            .setType(TvContractCompat.PreviewPrograms.TYPE_MOVIE)
-            .setWatchNextType(TvContractCompat.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE)
-            .setLastEngagementTimeUtcMillis(item.updatedAtEpochMs)
-            .setTitle(item.movieName)
-            .setDescription(description)
-            .setPosterArtUri(item.posterUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
-            .setPosterArtAspectRatio(TvContractCompat.PreviewPrograms.ASPECT_RATIO_2_3)
-            .setLastPlaybackPositionMillis(item.positionMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-            .setDurationMillis(item.durationMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-            .setInternalProviderId(item.watchNextKey())
-            .setIntentUri(resumeUri(item))
-            .build()
+        history
     }
 
     companion object {
-        private const val TAG = "TVBoxWatchNext"
-        private const val MAX_ITEMS = 10
-        private const val MIN_POSITION_CHANGE_MS = 60_000L
-
-        fun WatchHistoryItem.watchNextKey(): String = "$apiLineId:$movieId"
-
-        /** 主屏点击后打开的地址，MainActivity 解析后调用“从历史继续播放”。 */
-        fun resumeUri(item: WatchHistoryItem): Uri = Uri.Builder()
-            .scheme("tvbox")
-            .authority("resume")
-            .appendQueryParameter("line", item.apiLineId)
-            .appendQueryParameter("id", item.movieId.toString())
-            .build()
+        fun forDevice(context: Context, delegate: HistoryRepository): HistoryRepository {
+            val app = context.applicationContext
+            if (!app.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+                app.packageManager.resolveContentProvider(TvContract.AUTHORITY, 0) == null
+            ) return delegate
+            return WatchNextHistoryRepository(delegate, WatchNextSynchronizer(AndroidWatchNextStore(app)))
+        }
     }
+}
+
+internal data class WatchNextMetadata(
+    val title: String,
+    val posterUrl: String,
+    val description: String,
+    val episodeIndex: Int,
+    val episodeTitle: String,
+    val durationMs: Long,
+)
+
+internal data class WatchNextCard(
+    val key: String,
+    val apiLineId: String,
+    val movieId: Int,
+    val updatedAtEpochMs: Long,
+    val positionMs: Long,
+    val metadata: WatchNextMetadata,
+)
+
+internal data class WatchNextRow(val id: Long, val key: String)
+
+internal interface WatchNextStore {
+    fun rows(): List<WatchNextRow>
+    fun insert(card: WatchNextCard): Long?
+    fun update(id: Long, card: WatchNextCard): Boolean
+    fun delete(id: Long): Boolean
+}
+
+internal fun WatchHistoryItem.watchNextKey() = "$apiLineId:$movieId"
+
+internal class WatchNextSynchronizer(private val store: WatchNextStore) {
+    private data class Synced(val id: Long, val card: WatchNextCard)
+    private val lastSynced = mutableMapOf<String, Synced>()
+
+    fun sync(history: List<WatchHistoryItem>) {
+        val wanted = history.continueWatching(10).associateBy { it.watchNextKey() }
+        val existing = store.rows().groupBy(WatchNextRow::key)
+        lastSynced.keys.retainAll(wanted.keys)
+        for ((key, rows) in existing) {
+            // Keep at most one row per item, and do not touch non-TVBox rows.
+            val obsolete = if (key in wanted) rows.drop(1) else rows
+            obsolete.forEach { store.delete(it.id) }
+        }
+        for ((key, item) in wanted) {
+            val card = WatchNextCard(
+                key, item.apiLineId, item.movieId, item.updatedAtEpochMs, item.positionMs,
+                WatchNextMetadata(
+                    item.movieName, item.posterUrl,
+                    listOf(item.episodeTitle, item.sourceName, item.apiLineName)
+                        .filter(String::isNotBlank).joinToString(" · "),
+                    item.episodeIndex, item.episodeTitle, item.durationMs,
+                ),
+            )
+            val id = existing[key]?.firstOrNull()?.id
+            val previous = lastSynced[key]?.takeIf { it.id == id }?.card
+            if (previous != null && previous.metadata == card.metadata &&
+                card.positionMs >= previous.positionMs && card.positionMs - previous.positionMs < 60_000L
+            ) continue
+            val writtenId = if (id == null) store.insert(card) else id.takeIf { store.update(it, card) }
+            if (writtenId != null) lastSynced[key] = Synced(writtenId, card)
+            else lastSynced.remove(key)
+        }
+    }
+}
+
+private class AndroidWatchNextStore(private val context: Context) : WatchNextStore {
+    private val resolver = context.contentResolver
+    private val table = WatchNextPrograms.CONTENT_URI
+
+    override fun rows(): List<WatchNextRow> = checkNotNull(resolver.query(
+        table,
+        arrayOf(BaseColumns._ID, WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID, WatchNextPrograms.COLUMN_PACKAGE_NAME),
+        null, null, null,
+    )) { "TV provider did not return a cursor" }.use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                if (cursor.getString(2) != context.packageName) continue
+                val key = cursor.getString(1) ?: continue
+                add(WatchNextRow(cursor.getLong(0), key))
+            }
+        }
+    }
+
+    override fun insert(card: WatchNextCard): Long? =
+        resolver.insert(table, values(card))?.lastPathSegment?.toLongOrNull()
+
+    override fun update(id: Long, card: WatchNextCard): Boolean =
+        resolver.update(TvContract.buildWatchNextProgramUri(id), values(card), null, null) > 0
+
+    override fun delete(id: Long): Boolean =
+        resolver.delete(TvContract.buildWatchNextProgramUri(id), null, null) > 0
+
+    private fun values(card: WatchNextCard) = ContentValues().apply {
+        val resumeUri = Uri.Builder().scheme("tvbox").authority("resume")
+            .appendQueryParameter("line", card.apiLineId)
+            .appendQueryParameter("id", card.movieId.toString()).build()
+        val intentUri = Intent(Intent.ACTION_VIEW, resumeUri).setPackage(context.packageName)
+            .toUri(Intent.URI_INTENT_SCHEME)
+        val metadata = card.metadata
+        put(WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID, card.key)
+        put(WatchNextPrograms.COLUMN_TYPE, WatchNextPrograms.TYPE_MOVIE)
+        put(WatchNextPrograms.COLUMN_WATCH_NEXT_TYPE, WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE)
+        put(WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS, card.updatedAtEpochMs)
+        put(WatchNextPrograms.COLUMN_TITLE, metadata.title)
+        put(WatchNextPrograms.COLUMN_SHORT_DESCRIPTION, metadata.description)
+        put(WatchNextPrograms.COLUMN_INTENT_URI, intentUri)
+        val poster = metadata.posterUrl.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        put(WatchNextPrograms.COLUMN_POSTER_ART_URI, poster)
+        put(WatchNextPrograms.COLUMN_POSTER_ART_ASPECT_RATIO, WatchNextPrograms.ASPECT_RATIO_2_3)
+        put(WatchNextPrograms.COLUMN_LAST_PLAYBACK_POSITION_MILLIS, card.positionMs.asMediaMillis())
+        put(WatchNextPrograms.COLUMN_DURATION_MILLIS, metadata.durationMs.asMediaMillis())
+    }
+
+    private fun Long.asMediaMillis(): Int = coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 }
