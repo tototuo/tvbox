@@ -25,11 +25,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,8 +74,23 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
     val siteFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     var restoreRoomFocus by remember { mutableStateOf(true) }
     var accountsVisible by remember { mutableStateOf(false) }
+    var searchDialogVisible by remember { mutableStateOf(false) }
     if (accountsVisible && !state.bilibiliLoginDialogVisible && !state.douyinLoginDialogVisible && !state.xhsLoginDialogVisible) {
         PlatformLiveAccountsDialog(state, actions, onDismiss = { accountsVisible = false })
+    }
+    if (searchDialogVisible) {
+        PlatformLiveSearchDialog(
+            initialQuery = state.platformLiveRoomQuery,
+            onSearch = { query ->
+                searchDialogVisible = false
+                actions.searchPlatformLiveRooms(query)
+            },
+            onClear = {
+                searchDialogVisible = false
+                actions.searchPlatformLiveRooms("")
+            },
+            onDismiss = { searchDialogVisible = false },
+        )
     }
     val favoritesEmpty = favorites && state.platformLiveRooms.isEmpty()
     LaunchedEffect(favoritesEmpty) {
@@ -200,11 +220,16 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                                 Text("直播", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                             }
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (!favorites && state.platformLiveDestination == PlatformLiveDestination.Rooms) {
-                                    PlatformLiveRoomSearch(state, actions, Modifier.width(if (cinema) 325.dp else 360.dp))
+                                    val query = state.platformLiveRoomQuery.trim()
+                                    PlatformLiveOption(
+                                        text = if (query.isNotEmpty()) "搜索：$query" else "搜索",
+                                        selected = query.isNotEmpty() || searchDialogVisible,
+                                        onClick = { searchDialogVisible = true },
+                                    )
                                 }
                                 PlatformLiveOption(
                                     text = "账号管理",
@@ -385,6 +410,43 @@ private fun PlatformLiveCategoryTabs(
             }
         }
     }
+}
+
+@Composable
+private fun PlatformLiveSearchDialog(
+    initialQuery: String,
+    onSearch: (String) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(initialQuery) { mutableStateOf(initialQuery) }
+    val inputFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { inputFocus.requestFocus() } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("搜索直播间") },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
+                singleLine = true,
+                placeholder = { Text("输入主播名或直播间标题...") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearch(draft) }),
+            )
+        },
+        confirmButton = {
+            SettingsActionButton(text = "搜索", onClick = { onSearch(draft) })
+        },
+        dismissButton = {
+            if (initialQuery.isNotBlank() || draft.isNotBlank()) {
+                SettingsActionButton(text = "清除搜索", onClick = onClear)
+            } else {
+                SettingsActionButton(text = "取消", onClick = onDismiss)
+            }
+        },
+    )
 }
 
 @Composable
