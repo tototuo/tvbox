@@ -41,6 +41,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -183,6 +184,36 @@ internal fun PlatformLiveRoomsPanel(
         selectedRoomFocusRequester.requestPlayerControlFocus()
     }
 
+    var pendingUnfavoriteRoom by remember { mutableStateOf<PlatformLiveRoom?>(null) }
+    pendingUnfavoriteRoom?.let { targetRoom ->
+        val cancelFocus = remember { FocusRequester() }
+        LaunchedEffect(targetRoom.id) { runCatching { cancelFocus.requestFocus() } }
+        AlertDialog(
+            onDismissRequest = { pendingUnfavoriteRoom = null },
+            title = { Text("取消收藏直播间") },
+            text = {
+                val label = targetRoom.anchor.ifBlank { targetRoom.title }.ifBlank { targetRoom.roomId }
+                Text("确定要取消收藏「$label」（${targetRoom.roomId}）吗？取消后若主播未开播可能暂时无法搜到。")
+            },
+            confirmButton = {
+                SettingsActionButton(
+                    text = "取消收藏",
+                    onClick = {
+                        pendingUnfavoriteRoom = null
+                        actions.togglePlatformLiveFavorite(targetRoom)
+                    },
+                )
+            },
+            dismissButton = {
+                SettingsActionButton(
+                    text = "保留",
+                    onClick = { pendingUnfavoriteRoom = null },
+                    modifier = Modifier.focusRequester(cancelFocus),
+                )
+            },
+        )
+    }
+
     BoxWithConstraints(modifier) {
         val columns = when {
             phone && maxWidth < 540.dp -> 2
@@ -233,11 +264,15 @@ internal fun PlatformLiveRoomsPanel(
                 }
                 else -> {
                     itemsIndexed(rooms, key = { _, room -> room.id }) { index, room ->
+                        val isFav = state.platformLiveFavorites.any { it.id == room.id }
                         PlatformLiveRoomCard(
                             room = room,
                             onClick = { actions.openPlatformLiveRoom(room) },
-                            isFavorite = state.platformLiveFavorites.any { it.id == room.id },
-                            onToggleFavorite = { actions.togglePlatformLiveFavorite(room) },
+                            isFavorite = isFav,
+                            onToggleFavorite = {
+                                if (isFav) pendingUnfavoriteRoom = room
+                                else actions.togglePlatformLiveFavorite(room)
+                            },
                             favoritesMode = favoritesMode,
                             liveStatus = if (favoritesMode) state.platformLiveFavoriteStatuses[room.id] else null,
                             phone = phone,
