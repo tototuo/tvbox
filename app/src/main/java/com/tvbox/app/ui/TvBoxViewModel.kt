@@ -987,7 +987,10 @@ class TvBoxViewModel(
                     _state.update { it.copy(xhsLogin = status) }
                     if (loadFeedIfLoggedIn && status.loggedIn && _state.value.shortVideos.isEmpty()) loadMoreShortVideos()
                 }
-                .onFailure { error -> _state.update { it.copy(xhsLoginError = error.userMessage()) } }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _state.update { it.copy(xhsLoginError = error.userMessage()) }
+                }
         }
     }
 
@@ -1009,7 +1012,11 @@ class TvBoxViewModel(
                 }
             }
                 .onSuccess { page ->
-                    val wasEmpty = _state.value.shortVideos.isEmpty()
+                    val latest = _state.value
+                    if (latest.shortVideoPlatform != platform || latest.shortVideoAuthorMode?.authorId != authorMode?.authorId) {
+                        return@onSuccess
+                    }
+                    val wasEmpty = latest.shortVideos.isEmpty()
                     _state.update { state ->
                         state.copy(
                             shortVideos = (state.shortVideos + page.items).distinctBy { it.id },
@@ -1023,6 +1030,7 @@ class TvBoxViewModel(
                     if (wasEmpty && _state.value.shortVideoPlayerActive) resolveCurrentShortVideo()
                 }
                 .onFailure { error ->
+                    if (error is CancellationException) throw error
                     _state.update { it.copy(shortVideoLoading = false, shortVideoError = error.userMessage()) }
                 }
         }
