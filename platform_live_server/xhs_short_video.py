@@ -364,6 +364,22 @@ def _format_duration_sec(raw: object) -> str:
     return f"{sec // 60:02d}:{sec % 60:02d}"
 
 
+def _format_publish_time(note_id: str, card: dict) -> str:
+    for tag in (card.get("corner_tag_info") or []):
+        if isinstance(tag, dict) and tag.get("type") == "publish_time" and tag.get("text"):
+            return str(tag.get("text")).strip()
+    if len(note_id) == 24:
+        try:
+            ts = int(note_id[:8], 16)
+            if 1356998400 <= ts <= 4102444800:  # 2013-01-01 .. 2100-01-01
+                now_tm = time.localtime()
+                item_tm = time.localtime(ts)
+                return time.strftime("%m-%d" if now_tm.tm_year == item_tm.tm_year else "%Y-%m-%d", item_tm)
+        except ValueError:
+            pass
+    return ""
+
+
 def parse_feed_item(item: dict) -> dict | None:
     """首页推荐的一项 → 视频笔记摘要；图文笔记或 Web 端受限笔记返回 None。"""
     card = item.get("note_card") if isinstance(item, dict) else None
@@ -376,11 +392,6 @@ def parse_feed_item(item: dict) -> dict | None:
     cover = card.get("cover") or {}
     video_meta = card.get("video") if isinstance(card.get("video"), dict) else {}
     capa = video_meta.get("capa") if isinstance(video_meta.get("capa"), dict) else {}
-    publish_time = ""
-    for tag in (card.get("corner_tag_info") or []):
-        if isinstance(tag, dict) and tag.get("type") == "publish_time" and tag.get("text"):
-            publish_time = str(tag.get("text")).strip()
-            break
     return {
         "id": note_id,
         "xsecToken": str(item.get("xsec_token") or ""),
@@ -390,7 +401,7 @@ def parse_feed_item(item: dict) -> dict | None:
         "cover": str(cover.get("url_default") or cover.get("url") or ""),
         "likes": str((card.get("interact_info") or {}).get("liked_count") or ""),
         "duration": _format_duration_sec(capa.get("duration") or video_meta.get("duration")),
-        "publishTime": publish_time,
+        "publishTime": _format_publish_time(note_id, card),
     }
 
 
@@ -403,6 +414,8 @@ def parse_author_note_item(note: dict, fallback_uid: str = "") -> dict | None:
         return None
     user = note.get("user") or {}
     cover = note.get("cover") or {}
+    video_meta = note.get("video") if isinstance(note.get("video"), dict) else {}
+    capa = video_meta.get("capa") if isinstance(video_meta.get("capa"), dict) else {}
     return {
         "id": note_id,
         "xsecToken": str(note.get("xsec_token") or ""),
@@ -411,6 +424,8 @@ def parse_author_note_item(note: dict, fallback_uid: str = "") -> dict | None:
         "authorId": str(user.get("user_id") or fallback_uid or ""),
         "cover": str(cover.get("url_default") or cover.get("url") or ""),
         "likes": str((note.get("interact_info") or {}).get("liked_count") or ""),
+        "duration": _format_duration_sec(capa.get("duration") or video_meta.get("duration")),
+        "publishTime": _format_publish_time(note_id, note),
     }
 
 

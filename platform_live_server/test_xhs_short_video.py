@@ -38,7 +38,8 @@ class XhsParsingTest(unittest.TestCase):
             "cover": {"url_default": "http://c/a.jpg"},
             "interact_info": {"liked_count": "99"},
         }
-        self.assertEqual(parse_author_note_item(video_note), {
+        parsed = parse_author_note_item(video_note)
+        self.assertEqual(parsed, {
             "id": "6b27b194000000000a03deab",
             "xsecToken": "xt",
             "title": "作品1",
@@ -46,7 +47,10 @@ class XhsParsingTest(unittest.TestCase):
             "authorId": "u9",
             "cover": "http://c/a.jpg",
             "likes": "99",
+            "duration": "",
+            "publishTime": parsed["publishTime"],
         })
+        self.assertTrue(parsed["publishTime"].endswith("12-20"))
         self.assertIsNone(parse_author_note_item({**video_note, "type": "normal"}))
         self.assertIsNone(parse_author_note_item({**video_note, "note_id": "6b32085e00000002120314ca"}))
 
