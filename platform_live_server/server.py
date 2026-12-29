@@ -34,36 +34,22 @@ if os.environ.get("TVBOX_ALLOW_IPV6") != "1":
 import shutil
 
 import tvbox_live_sync
-from bilibili_login import BilibiliLogin
-from bilibili_short_video import BilibiliShortVideo
 from douyin_login import DouyinLogin
-from short_video_base import ShortVideoProvider
-from tv_remote import REMOTE_HTML, TvRemoteController
-from xhs_live_resolver import XhsLiveResolver
-from xhs_short_video import XhsShortVideo
-from bilibili_resolver import BilibiliResolver
 from douyin_resolver import DouyinResolver
 from douyin_short_video import DouyinShortVideo
-from douyu_resolver import DouyuResolver, DouyuResolverError, parse_room_id
-from huya_resolver import HuyaResolver
-from kuaishou_resolver import KuaishouResolver
 from network import configure_ipv4_preference
 from platform_common import (
-    LiveCategory,
-    LiveParentCategory,
-    LiveRoom,
-    LiveRoomsPage,
-    LiveStreamCandidate,
     PlatformResolverError,
     ResolvedLiveStream,
     rank_live_candidates_by_speed,
 )
+from short_video_base import ShortVideoProvider
+from tv_remote import REMOTE_HTML, TvRemoteController
+from xhs_live_resolver import XhsLiveResolver
+from xhs_short_video import XhsShortVideo
 
 
-CATALOG_PATH = Path(__file__).with_name("catalog.json")
 SERVER_CONFIG_PATH = Path(__file__).with_name("config.json")
-# 电视上扫码登录 B站后的 Cookie（权限 600，已加入 .gitignore）
-BILIBILI_COOKIE_PATH = Path(__file__).with_name("bilibili_cookie.txt")
 XHS_COOKIE_PATH = Path(__file__).with_name("xhs_cookie.txt")  # 小红书扫码登录后的 Cookie（600，.gitignore）
 # 电视直播源同步的开关和参数（不存在就不开启）；示例见 live_sync.example.json
 LIVE_SYNC_CONFIG_PATH = Path(__file__).with_name("live_sync.json")
@@ -154,15 +140,6 @@ SERVICE_VERSION = 7
 
 
 @dataclass(frozen=True)
-class CatalogChannel:
-    id: str
-    name: str
-    site: str
-    roomId: str
-    group: str = "默认"
-
-
-@dataclass(frozen=True)
 class PlatformSite:
     id: str
     name: str
@@ -206,86 +183,6 @@ class StreamCache:
         return resolved, self.cache_seconds
 
 
-class DouyuAdapter:
-    site_id = "douyu"
-    site_name = "斗鱼"
-    description = "分类直播、房间浏览与多 CDN 播放"
-
-    def __init__(self, timeout_seconds: int):
-        self.resolver = DouyuResolver(timeout_seconds=timeout_seconds)
-
-    def normalize_room_id(self, value: str) -> str:
-        return parse_room_id(value)
-
-    def get_category_tree(self) -> tuple[list[LiveParentCategory], list[LiveCategory]]:
-        try:
-            parents, categories = self.resolver.get_category_tree()
-        except requests.RequestException as error:
-            raise DouyuResolverError(f"斗鱼请求失败：{error}") from error
-        return (
-            [LiveParentCategory(item.id, item.name, item.cover) for item in parents],
-            [LiveCategory(item.id, item.name, item.parent_id, item.parent_name, item.cover) for item in categories],
-        )
-
-    def get_category_rooms(self, category_id: str, page: int) -> LiveRoomsPage:
-        try:
-            rooms, page_count = self.resolver.get_category_rooms(category_id, page)
-        except requests.RequestException as error:
-            raise DouyuResolverError(f"斗鱼请求失败：{error}") from error
-        return LiveRoomsPage(
-            tuple(
-                LiveRoom(
-                    room_id=item.room_id,
-                    title=item.title,
-                    anchor=item.anchor,
-                    cover=item.cover,
-                    online=item.online,
-                    category_id=item.category_id,
-                    category_name=item.category_name,
-                )
-                for item in rooms
-            ),
-            page_count,
-        )
-
-    def resolve(self, room_id: str) -> ResolvedLiveStream:
-        try:
-            stream = self.resolver.resolve(room_id)
-        except requests.RequestException as error:
-            raise DouyuResolverError(f"斗鱼请求失败：{error}") from error
-        return ResolvedLiveStream(
-            room_id=stream.room_id,
-            title=stream.title,
-            anchor=stream.anchor,
-            quality=stream.quality,
-            candidates=tuple(
-                LiveStreamCandidate(item.cdn, item.url, item.protocol)
-                for item in stream.candidates
-            ),
-            headers=stream.headers,
-            is_loop=stream.is_loop,
-        )
-
-    def get_room_status(self, room_id: str) -> dict[str, object]:
-        normalized = parse_room_id(room_id)
-        response = self.resolver.session.get(
-            f"https://open.douyucdn.cn/api/RoomApi/room/{normalized}",
-            timeout=self.resolver.timeout_seconds,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        data = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(data, dict):
-            return {"live": None}
-        return {
-            "live": str(data.get("room_status", "")) == "1",
-            "title": str(data.get("room_name") or "").strip(),
-            "anchor": str(data.get("owner_name") or "").strip(),
-            "cover": str(data.get("room_thumb") or "").strip(),
-            "online": int(data.get("online") or 0) if str(data.get("online") or "").isdigit() else 0,
-        }
-
-
 def load_server_config(config_path: Path) -> dict[str, object]:
     """读取本机服务端配置（config.json），不存在或格式异常时返回默认空配置。"""
     if not config_path.is_file():
@@ -313,34 +210,18 @@ def is_remote_enabled(config: dict[str, object]) -> bool:
 class LiveService:
     def __init__(
         self,
-        catalog_path: Path,
         cache_seconds: int,
         request_timeout_seconds: int,
         remote_enabled: bool = False,
         config_path: Path = SERVER_CONFIG_PATH,
     ):
-        self.catalog_path = catalog_path
         self.cache = StreamCache(cache_seconds=cache_seconds)
         self._category_cache: dict[str, tuple[float, dict[str, object]]] = {}
         self._category_cache_lock = threading.Lock()
         self.adapters = {
-            "douyu": DouyuAdapter(request_timeout_seconds),
-            "huya": HuyaResolver(
-                timeout_seconds=request_timeout_seconds,
-                cookie=os.environ.get("TVBOX_PLATFORM_LIVE_HUYA_COOKIE", ""),
-            ),
-            "bilibili": BilibiliResolver(
-                timeout_seconds=request_timeout_seconds,
-                cookie=os.environ.get("TVBOX_PLATFORM_LIVE_BILIBILI_COOKIE", ""),
-            ),
             "douyin": DouyinResolver(
                 timeout_seconds=request_timeout_seconds,
                 cookie=os.environ.get("TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE", ""),
-            ),
-            "kuaishou": KuaishouResolver(
-                timeout_seconds=request_timeout_seconds,
-                cookie=os.environ.get("TVBOX_PLATFORM_LIVE_KUAISHOU_COOKIE", ""),
-                kww=os.environ.get("TVBOX_PLATFORM_LIVE_KUAISHOU_KWW", ""),
             ),
             "xhs": XhsLiveResolver(cookie_path=XHS_COOKIE_PATH),
         }
@@ -348,25 +229,14 @@ class LiveService:
         self.live_sync = LiveSyncRunner.from_config(LIVE_SYNC_CONFIG_PATH)
         self.tv_remote = TvRemoteController(config_path=config_path) if remote_enabled else None
         self.xhs = XhsShortVideo(XHS_COOKIE_PATH)
-        self.bili_video = BilibiliShortVideo(BILIBILI_COOKIE_PATH, timeout_seconds=request_timeout_seconds)
         self.douyin_video = DouyinShortVideo(
             timeout_seconds=request_timeout_seconds,
             cookie=os.environ.get("TVBOX_PLATFORM_LIVE_DOUYIN_COOKIE", ""),
         )
         self.short_video_providers: dict[str, ShortVideoProvider] = {
             "xhs": self.xhs,
-            "bili": self.bili_video,
             "douyin": self.douyin_video,
         }
-        self.bilibili_login = BilibiliLogin(
-            cookie_path=BILIBILI_COOKIE_PATH,
-            on_cookie_changed=self._set_bilibili_cookie,
-            timeout_seconds=request_timeout_seconds,
-        )
-        # 扫码登录保存的 Cookie 优先于环境变量
-        saved = self.bilibili_login.saved_cookie()
-        if saved:
-            self.adapters["bilibili"].cookie = saved
         self.douyin_login = DouyinLogin(
             cookie_path=DOUYIN_COOKIE_PATH,
             on_cookie_changed=self._set_douyin_cookie,
@@ -378,10 +248,6 @@ class LiveService:
     def _set_douyin_cookie(self, cookie: str) -> None:
         self.adapters["douyin"].cookie = cookie
         self.douyin_video.cookie = cookie
-
-    def _set_bilibili_cookie(self, cookie: str) -> None:
-        self.adapters["bilibili"].cookie = cookie or os.environ.get("TVBOX_PLATFORM_LIVE_BILIBILI_COOKIE", "").strip()
-        self.cache.clear_site("bilibili")  # 之前按未登录（超清）缓存的地址作废
 
     def sites(self) -> list[PlatformSite]:
         return [
@@ -489,44 +355,6 @@ class LiveService:
                     key, val = future.result()
                     statuses[key] = val
         return {"statuses": statuses}
-
-    def catalog(self) -> list[CatalogChannel]:
-        try:
-            raw_channels = json.loads(self.catalog_path.read_text(encoding="utf-8-sig"))
-        except FileNotFoundError as error:
-            raise DouyuResolverError(f"频道目录不存在：{self.catalog_path.name}") from error
-        except json.JSONDecodeError as error:
-            raise DouyuResolverError(f"频道目录 JSON 格式错误：{error.msg}") from error
-        if not isinstance(raw_channels, list):
-            raise DouyuResolverError("频道目录必须是 JSON 数组")
-
-        channels: list[CatalogChannel] = []
-        seen_ids: set[str] = set()
-        for item in raw_channels:
-            if not isinstance(item, dict):
-                continue
-            site = str(item.get("site") or "").lower()
-            if site != "douyu":
-                continue
-            channel_id = str(item.get("id") or "").strip()
-            name = str(item.get("name") or "").strip()
-            try:
-                room_id = parse_room_id(str(item.get("roomId") or ""))
-            except DouyuResolverError:
-                continue
-            if not channel_id or not name or channel_id in seen_ids:
-                continue
-            seen_ids.add(channel_id)
-            channels.append(
-                CatalogChannel(
-                    id=channel_id,
-                    name=name,
-                    site="douyu",
-                    roomId=room_id,
-                    group=str(item.get("group") or "默认").strip() or "默认",
-                ),
-            )
-        return channels
 
     def resolve(self, site: str, room_input: str, force_refresh: bool = False) -> dict[str, object]:
         adapter = self._adapter(site)
@@ -676,12 +504,6 @@ def create_handler(service: LiveService):
                     finally:
                         stop_event.set()
                     return
-                if request.path == "/v1/live/catalog":
-                    self._write_json(
-                        HTTPStatus.OK,
-                        {"channels": [asdict(channel) for channel in service.catalog()]},
-                    )
-                    return
                 if request.path == "/v1/live/sites":
                     self._write_json(
                         HTTPStatus.OK,
@@ -729,22 +551,6 @@ def create_handler(service: LiveService):
                         provider = service.short_video_providers[parts[0]]
                         self._write_json(HTTPStatus.OK, provider.dispatch(parts[1], query, self._single_query))
                         return
-                if request.path == "/v1/bilibili/login/status":
-                    self._write_json(HTTPStatus.OK, service.bilibili_login.status())
-                    return
-                if request.path == "/v1/bilibili/login/qrcode":
-                    self._write_json(HTTPStatus.OK, service.bilibili_login.generate())
-                    return
-                if request.path == "/v1/bilibili/login/poll":
-                    self._write_json(
-                        HTTPStatus.OK,
-                        service.bilibili_login.poll(self._single_query(query, "key")),
-                    )
-                    return
-                if request.path == "/v1/bilibili/login/logout":
-                    service.bilibili_login.logout()
-                    self._write_json(HTTPStatus.OK, {"loggedIn": False})
-                    return
                 if request.path == "/v1/live/rooms/status":
                     raw_items = self._single_query(query, "items")
                     pairs: list[tuple[str, str]] = []
@@ -785,7 +591,7 @@ def create_handler(service: LiveService):
                     )
                     return
                 self._write_json(HTTPStatus.NOT_FOUND, {"error": "接口不存在"})
-            except (DouyuResolverError, PlatformResolverError) as error:
+            except PlatformResolverError as error:
                 self._write_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
             except requests.RequestException as error:
                 self._write_json(HTTPStatus.BAD_GATEWAY, {"error": f"请求平台失败：{error}"})
@@ -877,10 +683,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="TVBox 多平台直播解析服务")
     parser.add_argument("--host", default="0.0.0.0", help="监听地址，默认允许局域网访问")
     parser.add_argument("--port", default=8868, type=int, help="监听端口，默认 8868")
-    parser.add_argument("--catalog", default=str(CATALOG_PATH), help="频道目录 JSON 文件路径")
     parser.add_argument("--config", default=str(SERVER_CONFIG_PATH), help="服务端功能开关配置文件路径（默认 config.json）")
     parser.add_argument("--cache-seconds", default=30, type=int, help="成功直链的短缓存时间")
-    parser.add_argument("--timeout", default=10, type=int, help="请求斗鱼及验证 CDN 的超时秒数")
+    parser.add_argument("--timeout", default=10, type=int, help="请求平台及验证 CDN 的超时秒数")
     args = parser.parse_args()
 
     if os.environ.get("TVBOX_ALLOW_IPV6") != "1":
@@ -890,7 +695,6 @@ def main() -> None:
     remote_enabled = is_remote_enabled(server_config)
 
     service = LiveService(
-        catalog_path=Path(args.catalog),
         cache_seconds=max(0, args.cache_seconds),
         request_timeout_seconds=max(1, args.timeout),
         remote_enabled=remote_enabled,
@@ -906,11 +710,10 @@ def main() -> None:
         print("电视遥控器：未开启（默认关闭，可在 config.json 中将 remote.enabled 设为 true 开启）", flush=True)
     print(f"{SERVICE_NAME} 已启动：http://{args.host}:{args.port}", flush=True)
     print("健康检查：GET /health", flush=True)
-    print("频道目录：GET /v1/live/catalog", flush=True)
     print("平台列表：GET /v1/live/sites", flush=True)
-    print("分类目录：GET /v1/live/categories?site=douyu|huya|bilibili|douyin|kuaishou", flush=True)
-    print("分类房间：GET /v1/live/rooms?site=douyu&categoryId=183&page=1", flush=True)
-    print("播放解析：GET /v1/live/resolve?site=douyu&roomId=36252", flush=True)
+    print("分类目录：GET /v1/live/categories?site=douyin|xhs", flush=True)
+    print("分类房间：GET /v1/live/rooms?site=douyin&categoryId=...&page=1", flush=True)
+    print("播放解析：GET /v1/live/resolve?site=douyin&roomId=...", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
