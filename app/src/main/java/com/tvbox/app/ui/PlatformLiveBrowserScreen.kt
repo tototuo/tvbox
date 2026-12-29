@@ -200,9 +200,12 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                                 Text("直播", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                             }
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                if (!favorites && state.platformLiveDestination == PlatformLiveDestination.Rooms) {
+                                    PlatformLiveRoomSearch(state, actions, Modifier.width(if (cinema) 325.dp else 360.dp))
+                                }
                                 PlatformLiveOption(
                                     text = "账号管理",
                                     selected = accountsVisible,
@@ -263,7 +266,7 @@ private fun PlatformLiveBrowseFilters(
         }
         if (showRooms) {
             val title = if (favorites) "收藏的直播间" else category?.name ?: "直播间"
-            PlatformLiveRoomHeading(state, actions, title, favorites, cinema)
+            PlatformLiveRoomHeading(title, cinema)
         }
         if (cinema && hasGroups) {
             Spacer(Modifier.height(5.dp))
@@ -386,27 +389,17 @@ private fun PlatformLiveCategoryTabs(
 
 @Composable
 private fun PlatformLiveRoomHeading(
-    state: TvBoxUiState,
-    actions: TvBoxViewModel,
     title: String,
-    favorites: Boolean,
     cinema: Boolean,
 ) {
     val style = if (cinema) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val allowSingleRow = !favorites && maxWidth >= if (cinema) 565.dp else 650.dp
-        if (allowSingleRow) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(title, modifier = Modifier.weight(1f), style = style, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                PlatformLiveRoomSearch(state, actions, Modifier.width(if (cinema) 325.dp else 360.dp))
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(title, style = style)
-                if (!favorites) PlatformLiveRoomSearch(state, actions)
-            }
-        }
-    }
+    Text(
+        text = title,
+        modifier = Modifier.fillMaxWidth(),
+        style = style,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable
