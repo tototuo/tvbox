@@ -23,7 +23,7 @@ class XhsParsingTest(unittest.TestCase):
         }
         image = {"id": "n2", "note_card": {"type": "normal", "display_title": "图文"}}
         self.assertEqual(parse_feed_item(video), {
-            "id": "n1", "xsecToken": "tok", "title": "标题", "author": "作者", "authorId": "u1", "cover": "http://c/1.jpg", "likes": "12",
+            "id": "n1", "xsecToken": "tok", "title": "标题", "author": "作者", "authorId": "u1", "cover": "http://c/1.jpg", "likes": "12", "duration": "",
         })
         self.assertIsNone(parse_feed_item(image))
         self.assertIsNone(parse_feed_item({"model_type": "ads"}))
