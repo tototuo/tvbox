@@ -221,7 +221,7 @@ private fun ShortVideoBrowserScreen(state: TvBoxUiState, actions: TvBoxViewModel
                             ShortVideoPlatform.all.forEachIndexed { idx, p ->
                                 ShortVideoControlButton(
                                     text = p.displayName,
-                                    active = p == platform && !searchMode,
+                                    active = p == platform,
                                     onClick = { actions.openShortVideoPlatform(p) },
                                     modifier = if (idx == 0) Modifier.focusRequester(firstTabFocus) else Modifier,
                                 )
