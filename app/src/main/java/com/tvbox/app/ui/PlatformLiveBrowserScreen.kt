@@ -64,6 +64,7 @@ import com.tvbox.app.domain.PlatformLiveSite
 import com.tvbox.app.domain.TvTheme
 import com.tvbox.app.ui.components.PageSurface
 import com.tvbox.app.ui.components.ShortcutKeyLabel
+import com.tvbox.app.ui.components.tvFocusScale
 import com.tvbox.app.ui.theme.TvColors
 
 @Composable
@@ -235,9 +236,6 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                                         onClick = { onSite(site) },
                                     )
                                 }
-                                item(key = "favorites_tab") {
-                                    PlatformLiveFavoriteOption(favorites, favoriteFocus, onFavorites)
-                                }
                             }
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -256,6 +254,7 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                                     selected = accountsVisible,
                                     onClick = { accountsVisible = true },
                                 )
+                                PlatformLiveFavoriteOption(favorites, favoriteFocus, onFavorites)
                             }
                         }
                         if (!favorites && state.platformLiveParentCategories.isNotEmpty()) {
@@ -564,62 +563,41 @@ private fun PlatformLiveOption(
     quiet: Boolean = false,
     shortcutKey: Int? = null,
 ) {
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RoundedCornerShape(8.dp)
     var focused by remember { mutableStateOf(false) }
-    val color = when {
+    val activeAccent = Color(0xFF7AE2BA)
+    val bg = when {
         focused -> Color.White
-        selected -> TvColors.AccentStrong
-        else -> TvColors.TextPrimary
+        selected -> activeAccent.copy(alpha = 0.25f)
+        quiet -> Color(0x24FFFFFF)
+        else -> Color(0x38FFFFFF)
     }
-    Column(
+    val fg = when {
+        focused -> Color.Black
+        selected -> activeAccent
+        else -> Color.White
+    }
+    Row(
         modifier = modifier
+            .tvFocusScale(shape = shape)
             .clip(shape)
             .onFocusChanged { focused = it.isFocused }
-            .border(
-                if (focused) 2.dp else 1.dp,
-                when {
-                    focused -> TvColors.FocusRing
-                    platform || quiet -> Color.Transparent
-                    else -> TvColors.Border
-                },
-                shape,
-            )
-            .background(
-                when {
-                    focused -> TvColors.AccentSoft
-                    !platform && selected -> TvColors.SurfaceRaised
-                    platform || quiet -> Color.Transparent
-                    else -> TvColors.Surface
-                },
-            )
+            .background(bg)
             .semantics { this.selected = selected }
             .clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = if (quiet) 38.dp else 44.dp),
-        horizontalAlignment = if (leading) Alignment.Start else Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+            .padding(horizontal = if (quiet) 10.dp else 14.dp, vertical = if (quiet) 6.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = when {
-                platform -> 15.dp
-                quiet -> 6.dp
-                else -> 12.dp
-            }, vertical = if (quiet) 5.dp else 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Text(
-                text,
-                color = color,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1,
-            )
-            if (shortcutKey != null) {
-                ShortcutKeyLabel(shortcutKey)
-            }
-        }
-        if (platform) {
-            Box(Modifier.width(34.dp).height(2.dp).background(if (selected) TvColors.Accent else Color.Transparent))
+        Text(
+            text = text,
+            color = fg,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
+        if (shortcutKey != null) {
+            ShortcutKeyLabel(shortcutKey)
         }
     }
 }

@@ -147,6 +147,11 @@ private fun ShortVideoBrowserScreen(state: TvBoxUiState, actions: TvBoxViewModel
         PlatformLiveAccountsDialog(state, actions, onDismiss = { accountsVisible = false })
     }
 
+    LaunchedEffect(Unit) {
+        if (!searchMode && authorMode == null) {
+            runCatching { firstTabFocus.requestFocus() }
+        }
+    }
     LaunchedEffect(searchMode) {
         if (searchMode && state.shortVideoSearchResults.isEmpty()) {
             runCatching { searchInputFocus.requestFocus() }
