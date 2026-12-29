@@ -485,19 +485,19 @@ private fun ShortVideoGridCard(
             color = Color.White,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
+            minLines = 2,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (item.author.isNotBlank()) {
-            Text(
-                text = "@${item.author}",
-                modifier = Modifier.padding(horizontal = 10.dp),
-                color = Color(0xFF9FB0C8),
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = if (item.author.isNotBlank()) "@${item.author}" else " ",
+            modifier = Modifier.padding(horizontal = 10.dp),
+            color = Color(0xFF9FB0C8),
+            style = MaterialTheme.typography.labelMedium,
+            minLines = 1,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
