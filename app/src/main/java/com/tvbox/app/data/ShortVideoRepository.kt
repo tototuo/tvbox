@@ -17,7 +17,12 @@ interface ShortVideoRepository {
     suspend fun loginPoll(serviceUrl: String, key: String): XhsLoginPoll
     suspend fun logout(serviceUrl: String)
     suspend fun feed(serviceUrl: String, cursor: String, platform: ShortVideoPlatform): ShortVideoPage
-    suspend fun play(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform): ShortVideoPlay
+    suspend fun play(
+        serviceUrl: String,
+        item: ShortVideoItem,
+        platform: ShortVideoPlatform,
+        maxQn: Int = 0,
+    ): ShortVideoPlay
     suspend fun comments(serviceUrl: String, item: ShortVideoItem, cursor: String, platform: ShortVideoPlatform): ShortVideoCommentPage
     /** action：like / unlike / collect / uncollect / triple */
     suspend fun interact(serviceUrl: String, item: ShortVideoItem, action: String, platform: ShortVideoPlatform)
@@ -34,6 +39,8 @@ interface ShortVideoRepository {
     suspend fun historyList(serviceUrl: String, cursor: String, platform: ShortVideoPlatform): ShortVideoPage = ShortVideoPage()
     /** 拉取指定作者的主页视频列表（平台不支持时返回空页）。 */
     suspend fun authorVideos(serviceUrl: String, authorId: String, cursor: String, platform: ShortVideoPlatform): ShortVideoPage = ShortVideoPage()
+    /** 按关键词搜索短视频（平台不支持时返回空页）。 */
+    suspend fun search(serviceUrl: String, keyword: String, cursor: String, platform: ShortVideoPlatform): ShortVideoPage = ShortVideoPage()
 }
 
 @Serializable
@@ -72,7 +79,9 @@ data class ShortVideoPlay(
     val backupUrls: List<String> = emptyList(),
     val audioUrl: String = "",
     val audioBackupUrls: List<String> = emptyList(),
+    val qualityId: Int = 0,
     val qualityLabel: String = "",
+    val availableQualities: List<Int> = emptyList(),
     val width: Int = 0,
     val height: Int = 0,
     val duration: Int = 0,
@@ -172,9 +181,30 @@ class DefaultShortVideoRepository internal constructor(
         )
     }
 
-    override suspend fun play(serviceUrl: String, item: ShortVideoItem, platform: ShortVideoPlatform): ShortVideoPlay {
+    override suspend fun search(
+        serviceUrl: String,
+        keyword: String,
+        cursor: String,
+        platform: ShortVideoPlatform,
+    ): ShortVideoPage {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return ShortVideoPage()
         if (platform == ShortVideoPlatform.Bilibili && bilibiliClient != null) {
-            return bilibiliClient.play(item)
+            return bilibiliClient.search(clean, cursor)
+        }
+        return json.decodeFromString(
+            get(serviceUrl, "v1/${platform.id}/search?keyword=${encode(clean)}&cursor=${encode(cursor)}"),
+        )
+    }
+
+    override suspend fun play(
+        serviceUrl: String,
+        item: ShortVideoItem,
+        platform: ShortVideoPlatform,
+        maxQn: Int,
+    ): ShortVideoPlay {
+        if (platform == ShortVideoPlatform.Bilibili && bilibiliClient != null) {
+            return bilibiliClient.play(item, maxQn)
         }
         return json.decodeFromString(get(serviceUrl, "v1/${platform.id}/video?id=${encode(item.id)}&token=${encode(item.xsecToken)}"))
     }

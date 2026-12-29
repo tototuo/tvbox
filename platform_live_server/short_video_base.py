@@ -40,6 +40,9 @@ class ShortVideoProvider(ABC):
     def author_videos(self, author_id: str, cursor: str = "") -> dict[str, Any]:
         raise PlatformResolverError("当前平台暂不支持查看作者主页视频")
 
+    def search(self, keyword: str, cursor: str = "") -> dict[str, Any]:
+        raise PlatformResolverError("当前平台暂不支持搜索视频")
+
     def dispatch(
         self,
         action: str,
@@ -80,6 +83,11 @@ class ShortVideoProvider(ABC):
         if action == "author/videos":
             return self.author_videos(
                 single_query(query, "authorId"),
+                query.get("cursor", [""])[0],
+            )
+        if action == "search":
+            return self.search(
+                single_query(query, "keyword"),
                 query.get("cursor", [""])[0],
             )
         raise PlatformResolverError("接口不存在")

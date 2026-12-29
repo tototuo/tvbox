@@ -23,11 +23,22 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.input.ImeAction
+import coil.compose.AsyncImage
+import com.tvbox.app.data.ShortVideoItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -81,8 +92,6 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -310,6 +319,10 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     var redLongPressHandled by remember { mutableStateOf(false) }
     var danmakuSettingsVisible by remember { mutableStateOf(false) }
     var speedSettingsVisible by remember { mutableStateOf(false) }
+    var qualitySettingsVisible by remember { mutableStateOf(false) }
+    var videoLineIndex by remember(play?.url, play?.audioUrl) { mutableIntStateOf(0) }
+    var audioLineIndex by remember(play?.url, play?.audioUrl) { mutableIntStateOf(0) }
+    var failoverResumeMs by remember(play?.url, play?.audioUrl) { mutableLongStateOf(0L) }
     var controlsInteractive by remember { mutableStateOf(false) }
     var scrubPreviewMs by remember { mutableStateOf<Long?>(null) }
     var lastSeekEventTime by remember { mutableLongStateOf(Long.MIN_VALUE) }
@@ -395,11 +408,43 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         infoVisible = false
         runCatching { focus.requestFocus() }
     }
+    BackHandler(enabled = state.shortVideoSearchVisible) {
+        actions.closeShortVideoSearch()
+        runCatching { focus.requestFocus() }
+    }
+    BackHandler(enabled = state.shortVideoPlayingSearchResult && !state.shortVideoSearchVisible && !controlsInteractive) {
+        actions.returnToShortVideoSearchResults()
+    }
 
     val currentItemState by rememberUpdatedState(item)
+    val currentPlayState by rememberUpdatedState(play)
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                val activePlay = currentPlayState
+                if (activePlay != null) {
+                    val videoUrls = listOf(activePlay.url) + activePlay.backupUrls
+                    val audioUrls = if (activePlay.audioUrl.isNotBlank()) {
+                        listOf(activePlay.audioUrl) + activePlay.audioBackupUrls
+                    } else {
+                        emptyList()
+                    }
+                    val curPos = runCatching { player.currentPosition }.getOrDefault(positionMs).coerceAtLeast(0L)
+                    if (videoLineIndex + 1 < videoUrls.size) {
+                        failoverResumeMs = curPos
+                        videoLineIndex += 1
+                        seekHint = "切换备用线路 (${videoLineIndex + 1}/${videoUrls.size})"
+                        seekHintCount++
+                        return
+                    }
+                    if (audioLineIndex + 1 < audioUrls.size) {
+                        failoverResumeMs = curPos
+                        audioLineIndex += 1
+                        seekHint = "切换备用音轨 (${audioLineIndex + 1}/${audioUrls.size})"
+                        seekHintCount++
+                        return
+                    }
+                }
                 actions.onShortVideoPlaybackError()
             }
 
@@ -435,29 +480,36 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             }
         }
     }
-    LaunchedEffect(play?.url, play?.audioUrl) {
+    LaunchedEffect(play?.url, play?.audioUrl, videoLineIndex, audioLineIndex) {
         if (play == null) {
             player.stop()
             return@LaunchedEffect
         }
+        val videoUrls = listOf(play.url) + play.backupUrls
+        val activeVideoUrl = videoUrls.getOrElse(videoLineIndex) { play.url }
         if (play.audioUrl.isNotBlank()) {
+            val audioUrls = listOf(play.audioUrl) + play.audioBackupUrls
+            val activeAudioUrl = audioUrls.getOrElse(audioLineIndex) { play.audioUrl }
             val headers = play.headers.ifEmpty { streamHeaders }
             val progressiveFactory = ProgressiveMediaSource.Factory(
                 ShortVideoStreamCache.dataSourceFactory(context, headers),
             )
-            val videoSource = progressiveFactory.createMediaSource(MediaItem.fromUri(play.url))
-            val audioSource = progressiveFactory.createMediaSource(MediaItem.fromUri(play.audioUrl))
+            val videoSource = progressiveFactory.createMediaSource(MediaItem.fromUri(activeVideoUrl))
+            val audioSource = progressiveFactory.createMediaSource(MediaItem.fromUri(activeAudioUrl))
             player.setMediaSource(MergingMediaSource(videoSource, audioSource))
         } else {
-            player.setMediaItem(MediaItem.fromUri(play.url))
+            player.setMediaItem(MediaItem.fromUri(activeVideoUrl))
         }
-        val resumeMs = play.resumePositionMs
+        val isFailover = videoLineIndex > 0 || audioLineIndex > 0
+        val resumeMs = if (isFailover) failoverResumeMs else play.resumePositionMs
         if (resumeMs >= 3_000L) {
             player.seekTo(resumeMs)
             positionMs = resumeMs
-            seekHint = "已续播至 ${formatClock(resumeMs)}"
-            seekHintCount++
-        } else {
+            if (!isFailover) {
+                seekHint = "已续播至 ${formatClock(resumeMs)}"
+                seekHintCount++
+            }
+        } else if (!isFailover) {
             positionMs = 0L
         }
         player.prepare()
@@ -529,6 +581,9 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             .background(Color.Black)
             .focusRequester(focus)
             .onPreviewKeyEvent { event ->
+                if (state.shortVideoSearchVisible || qualitySettingsVisible || danmakuSettingsVisible || speedSettingsVisible) {
+                    return@onPreviewKeyEvent false
+                }
                 val code = event.nativeKeyEvent.keyCode
                 // 底部控制栏处于交互状态时，左右键和确认键交给按钮自己处理；上键收起控制栏
                 if (controlsInteractive && !state.shortVideoHistoryVisible && !state.shortVideoCommentsVisible) {
@@ -713,6 +768,26 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                 },
                 onDismiss = {
                     danmakuSettingsVisible = false
+                    if (controlsInteractive) runCatching { controlBarFirstFocus.requestFocus() }
+                    else runCatching { focus.requestFocus() }
+                },
+            )
+        }
+        if (qualitySettingsVisible) {
+            ShortVideoQualityDialog(
+                currentMaxQn = state.appSettings.shortVideoBilibiliMaxQn,
+                availableQualities = play?.availableQualities.orEmpty(),
+                onSelect = { maxQn ->
+                    qualitySettingsVisible = false
+                    controlsInteractive = false
+                    val pos = runCatching { player.currentPosition }.getOrDefault(positionMs).coerceAtLeast(0L)
+                    actions.updateShortVideoBilibiliMaxQn(maxQn, pos)
+                    seekHint = "画质偏好：${formatBilibiliMaxQnLabel(maxQn)}"
+                    seekHintCount++
+                    runCatching { focus.requestFocus() }
+                },
+                onDismiss = {
+                    qualitySettingsVisible = false
                     if (controlsInteractive) runCatching { controlBarFirstFocus.requestFocus() }
                     else runCatching { focus.requestFocus() }
                 },
@@ -916,6 +991,23 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                         },
                     )
                     ShortVideoControlButton(
+                        text = "搜索",
+                        active = state.shortVideoPlayingSearchResult,
+                        onClick = {
+                            controlsInteractive = false
+                            actions.openShortVideoSearch()
+                        },
+                    )
+                    if (platform == ShortVideoPlatform.Bilibili) {
+                        val qText = play?.qualityLabel?.takeIf { it.isNotBlank() }
+                            ?: formatBilibiliMaxQnLabel(state.appSettings.shortVideoBilibiliMaxQn)
+                        ShortVideoControlButton(
+                            text = "画质 $qText",
+                            active = state.appSettings.shortVideoBilibiliMaxQn > 0,
+                            onClick = { qualitySettingsVisible = true },
+                        )
+                    }
+                    ShortVideoControlButton(
                         text = "评论",
                         onClick = {
                             controlsInteractive = false
@@ -954,6 +1046,31 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         }
         if (state.shortVideoCommentsVisible) {
             ShortVideoComments(state, commentsListState, Modifier.align(Alignment.CenterEnd))
+        }
+        if (state.shortVideoSearchVisible) {
+            ShortVideoSearchOverlay(
+                platform = platform,
+                state = state,
+                onSearch = { keyword -> actions.searchShortVideos(keyword, append = false) },
+                onLoadMore = { actions.searchShortVideos(state.shortVideoSearchQuery, append = true) },
+                onSelect = { index ->
+                    actions.playShortVideoSearchResult(index)
+                    runCatching { focus.requestFocus() }
+                },
+                onClose = {
+                    actions.closeShortVideoSearch()
+                    runCatching { focus.requestFocus() }
+                },
+            )
+        }
+        if (state.shortVideoPlayingSearchResult && !state.shortVideoSearchVisible) {
+            ShortVideoChip(
+                text = "搜索：${state.shortVideoSearchQuery}（按返回回到结果列表）",
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
+                    .padding(top = 18.dp, start = 24.dp),
+            )
         }
         if (state.shortVideoAuthorMode != null) {
             ShortVideoChip(
@@ -1279,6 +1396,239 @@ private val SHORT_VIDEO_KEYS = setOf(
     AndroidKeyEvent.KEYCODE_PROG_BLUE,
     AndroidKeyEvent.KEYCODE_MENU,
 )
+
+private val BILIBILI_MAX_QN_OPTIONS = listOf(
+    0 to "自动最高",
+    120 to "4K",
+    116 to "1080P60",
+    80 to "1080P",
+    64 to "720P",
+)
+
+private fun formatBilibiliMaxQnLabel(maxQn: Int): String =
+    BILIBILI_MAX_QN_OPTIONS.firstOrNull { it.first == maxQn }?.second ?: "自动最高"
+
+@Composable
+private fun ShortVideoQualityDialog(
+    currentMaxQn: Int,
+    availableQualities: List<Int>,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("B站清晰度偏好") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "选择画质上限后会记住偏好并立即生效；若当前视频无该档位将自动匹配最接近画质。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    BILIBILI_MAX_QN_OPTIONS.forEach { (qn, label) ->
+                        val supported = qn == 0 || availableQualities.isEmpty() || qn in availableQualities
+                        val display = if (supported) label else "$label(无)"
+                        ShortVideoControlButton(
+                            text = display,
+                            active = currentMaxQn == qn,
+                            onClick = { onSelect(qn) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { SettingsActionButton(text = "关闭", onClick = onDismiss) },
+    )
+}
+
+@Composable
+private fun ShortVideoSearchOverlay(
+    platform: ShortVideoPlatform,
+    state: TvBoxUiState,
+    onSearch: (String) -> Unit,
+    onLoadMore: () -> Unit,
+    onSelect: (Int) -> Unit,
+    onClose: () -> Unit,
+) {
+    var queryText by remember(state.shortVideoSearchQuery) { mutableStateOf(state.shortVideoSearchQuery) }
+    val listState = rememberLazyListState()
+    val inputFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (state.shortVideoSearchResults.isEmpty()) {
+            runCatching { inputFocus.requestFocus() }
+        }
+    }
+    LaunchedEffect(listState, state.shortVideoSearchResults.size) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { last ->
+                if (state.shortVideoSearchResults.isNotEmpty() && last >= state.shortVideoSearchResults.size - 4) {
+                    onLoadMore()
+                }
+            }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xE80A0C12))
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 36.dp, vertical = 24.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${platform.displayName}搜索",
+                    color = Color.White,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                OutlinedTextField(
+                    value = queryText,
+                    onValueChange = { queryText = it },
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(inputFocus),
+                    singleLine = true,
+                    placeholder = { Text("输入关键词或 UP 主名称...") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSearch(queryText) }),
+                )
+                ShortVideoControlButton(
+                    text = "搜索",
+                    active = true,
+                    onClick = { onSearch(queryText) },
+                )
+                ShortVideoControlButton(
+                    text = "返回",
+                    onClick = onClose,
+                )
+            }
+            if (state.shortVideoSearchLoading && state.shortVideoSearchResults.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else if (state.shortVideoSearchError != null && state.shortVideoSearchResults.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = state.shortVideoSearchError,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+            } else if (state.shortVideoSearchResults.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "输入关键词开始搜索${platform.displayName}视频",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    itemsIndexed(state.shortVideoSearchResults, key = { idx, it -> "${it.id}_$idx" }) { index, item ->
+                        ShortVideoSearchResultCard(
+                            item = item,
+                            onClick = { onSelect(index) },
+                        )
+                    }
+                    if (state.shortVideoSearchLoading) {
+                        item(key = "search_loading_more") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortVideoSearchResultCard(
+    item: ShortVideoItem,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .tvFocusScale(shape = shape)
+            .clip(shape)
+            .background(if (focused) Color(0xFF283244) else Color(0xFF161B24))
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(160.dp)
+                .height(92.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF0E1117)),
+        ) {
+            if (item.cover.isNotBlank()) {
+                AsyncImage(
+                    model = item.cover,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = item.title.ifBlank { "未命名视频" },
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (item.author.isNotBlank()) {
+                    Text(
+                        text = "@${item.author}",
+                        color = Color(0xFF9FB0C8),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (item.likes.isNotBlank()) {
+                    Text(
+                        text = item.likes,
+                        color = Color(0xFF7AE2BA),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+    }
+}
 
 /** 小红书扫码登录：二维码由解析服务向小红书申请，登录 Cookie 只保存在服务端。 */
 @Composable

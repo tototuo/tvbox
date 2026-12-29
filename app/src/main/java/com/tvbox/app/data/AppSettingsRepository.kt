@@ -71,6 +71,7 @@ class SharedAppSettingsRepository(
             mp2AudioEnabled = prefs.getBoolean(KEY_MP2_AUDIO_ENABLED, true),
             preferIpv4Dns = prefs.getBoolean(KEY_PREFER_IPV4_DNS, defaultPreferIpv4Dns),
             shortVideoAutoNext = prefs.getBoolean(KEY_SHORT_VIDEO_AUTO_NEXT, true),
+            shortVideoBilibiliMaxQn = prefs.getInt(KEY_SHORT_VIDEO_BILIBILI_MAX_QN, 0),
             showPlaybackClock = prefs.getBoolean(KEY_SHOW_PLAYBACK_CLOCK, true),
             showPlaybackProgressLine = prefs.getBoolean(KEY_SHOW_PLAYBACK_PROGRESS_LINE, true),
             videoDecoderMode = VideoDecoderMode.fromStorageKey(prefs.getString(KEY_VIDEO_DECODER_MODE, null)),
@@ -124,6 +125,7 @@ class SharedAppSettingsRepository(
             .putBoolean(KEY_MP2_AUDIO_ENABLED, settings.mp2AudioEnabled)
             .putBoolean(KEY_PREFER_IPV4_DNS, settings.preferIpv4Dns)
             .putBoolean(KEY_SHORT_VIDEO_AUTO_NEXT, settings.shortVideoAutoNext)
+            .putInt(KEY_SHORT_VIDEO_BILIBILI_MAX_QN, settings.shortVideoBilibiliMaxQn)
             .putBoolean(KEY_SHOW_PLAYBACK_CLOCK, settings.showPlaybackClock)
             .putBoolean(KEY_SHOW_PLAYBACK_PROGRESS_LINE, settings.showPlaybackProgressLine)
             .putString(KEY_VIDEO_DECODER_MODE, settings.videoDecoderMode.storageKey)
@@ -191,6 +193,7 @@ class SharedAppSettingsRepository(
         const val KEY_MP2_AUDIO_ENABLED = "mp2_audio_enabled"
         const val KEY_PREFER_IPV4_DNS = "prefer_ipv4_dns"
         const val KEY_SHORT_VIDEO_AUTO_NEXT = "short_video_auto_next"
+        const val KEY_SHORT_VIDEO_BILIBILI_MAX_QN = "short_video_bilibili_max_qn"
         const val KEY_SHOW_PLAYBACK_CLOCK = "show_playback_clock"
         const val KEY_SHOW_PLAYBACK_PROGRESS_LINE = "show_playback_progress_line"
         const val KEY_VIDEO_DECODER_MODE = "video_decoder_mode"

@@ -67,7 +67,7 @@ internal class DeviceBilibiliShortVideo(
         ShortVideoPage(items = items, cursor = (freshIdx + 1).toString())
     }
 
-    suspend fun play(item: ShortVideoItem): ShortVideoPlay = withContext(Dispatchers.IO) {
+    suspend fun play(item: ShortVideoItem, maxQn: Int = 0): ShortVideoPlay = withContext(Dispatchers.IO) {
         val bvid = item.id.trim()
         if (bvid.isEmpty()) throw IOException("缺少 B站视频 BV 号")
         val (_, cid) = splitToken(bvid, item.xsecToken)
@@ -76,14 +76,15 @@ internal class DeviceBilibiliShortVideo(
         val headers = mapOf("Referer" to referer, "User-Agent" to BILI_SHORT_UA)
 
         // 1. 优先请求 WBI 签名 DASH（fnval=4048 + fourk=1），可拿到 1080P / 1080P+ / 1080P60 / 4K
+        val targetQn = if (maxQn > 0) maxQn.toString() else "120"
         val dashParams = signWbiParams(
-            mapOf("bvid" to bvid, "cid" to cid, "qn" to "120", "fnval" to "4048", "fnver" to "0", "fourk" to "1"),
+            mapOf("bvid" to bvid, "cid" to cid, "qn" to targetQn, "fnval" to "4048", "fnver" to "0", "fourk" to "1"),
         )
         val dashPayload = runCatching {
             getJson("https://api.bilibili.com/x/player/wbi/playurl", params = dashParams, referer = referer)
         }.getOrNull()
         val dashData = dashPayload?.get("data") as? JsonObject
-        val dashSelection = (dashData?.get("dash") as? JsonObject)?.let(::selectBilibiliDashStreams)
+        val dashSelection = (dashData?.get("dash") as? JsonObject)?.let { selectBilibiliDashStreams(it, maxQn) }
         if (dashSelection != null) {
             val rankedVideo = rankDashUrls(dashSelection.videoUrls)
             val rankedAudio = rankDashUrls(dashSelection.audioUrls)
@@ -101,7 +102,9 @@ internal class DeviceBilibiliShortVideo(
                     backupUrls = rankedVideo.drop(1),
                     audioUrl = rankedAudio.first(),
                     audioBackupUrls = rankedAudio.drop(1),
+                    qualityId = dashSelection.qualityId,
                     qualityLabel = bilibiliQualityLabel(dashSelection.qualityId),
+                    availableQualities = dashSelection.availableQualities,
                     width = dashSelection.width,
                     height = dashSelection.height,
                     duration = durationSec,
@@ -117,9 +120,10 @@ internal class DeviceBilibiliShortVideo(
         // 2. 兜底回退单文件 MP4（fnval=1）
         var durl: JsonArray? = null
         var dataObj: JsonObject? = null
+        val fallbackQn = if (maxQn in 1..80) maxQn.toString() else "80"
         val paramAttempts = listOf(
-            signWbiParams(mapOf("bvid" to bvid, "cid" to cid, "qn" to "80", "fnval" to "1")),
-            signWbiParams(mapOf("bvid" to bvid, "cid" to cid, "qn" to "80", "fnval" to "1", "platform" to "html5", "high_quality" to "1")),
+            signWbiParams(mapOf("bvid" to bvid, "cid" to cid, "qn" to fallbackQn, "fnval" to "1")),
+            signWbiParams(mapOf("bvid" to bvid, "cid" to cid, "qn" to fallbackQn, "fnval" to "1", "platform" to "html5", "high_quality" to "1")),
         )
         for (params in paramAttempts) {
             val payload = runCatching {
@@ -149,10 +153,13 @@ internal class DeviceBilibiliShortVideo(
             relDeferred.await() to posDeferred.await()
         }
         val (liked, collected, coined) = relation
+        val actualQn = dataObj?.bint("quality") ?: 0
         ShortVideoPlay(
             url = bestUrl,
             backupUrls = backups,
-            qualityLabel = bilibiliQualityLabel(dataObj?.bint("quality") ?: 0),
+            qualityId = actualQn,
+            qualityLabel = bilibiliQualityLabel(actualQn),
+            availableQualities = if (actualQn > 0) listOf(actualQn) else emptyList(),
             duration = durationSec,
             resumePositionMs = resumeMs,
             headers = headers,
@@ -366,6 +373,42 @@ internal class DeviceBilibiliShortVideo(
         val nextMax = cur?.blong("max") ?: 0L
         val nextViewAt = cur?.blong("view_at") ?: 0L
         val nextCursor = if (rawList.isNotEmpty() && nextMax > 0L && nextViewAt > 0L) "$nextMax:$nextViewAt" else ""
+        ShortVideoPage(items = items, cursor = nextCursor)
+    }
+
+    suspend fun search(keyword: String, cursor: String = ""): ShortVideoPage = withContext(Dispatchers.IO) {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return@withContext ShortVideoPage()
+        val page = cursor.trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val signed = signWbiParams(
+            mapOf("search_type" to "video", "keyword" to clean, "page" to page.toString(), "page_size" to "20"),
+        )
+        val payload = getJson(
+            "https://api.bilibili.com/x/web-interface/wbi/search/type",
+            params = signed,
+            referer = "https://search.bilibili.com/all?keyword=${URLEncoder.encode(clean, "UTF-8")}",
+        )
+        val data = payload["data"] as? JsonObject ?: return@withContext ShortVideoPage()
+        val results = data["result"] as? JsonArray ?: JsonArray(emptyList())
+        val items = results.mapNotNull { elem ->
+            val entry = elem as? JsonObject ?: return@mapNotNull null
+            val bvid = entry.bstr("bvid")
+            if (bvid.isBlank()) return@mapNotNull null
+            val aid = entry.bstr("aid")
+            val rawTitle = entry.bstr("title")
+            val cleanTitle = stripHtmlEmTags(rawTitle)
+            ShortVideoItem(
+                id = bvid,
+                xsecToken = if (aid.isNotBlank()) "$aid:" else "",
+                title = cleanTitle,
+                author = entry.bstr("author"),
+                authorId = entry.bstr("mid"),
+                cover = normalizeHttpsUrl(entry.bstr("pic")),
+                likes = formatBiliCount(entry.blong("play")),
+            )
+        }
+        val numPages = data.bint("numPages", 1)
+        val nextCursor = if (items.isNotEmpty() && page < numPages) (page + 1).toString() else ""
         ShortVideoPage(items = items, cursor = nextCursor)
     }
 
@@ -661,6 +704,7 @@ private fun unescapeXmlEntities(text: String): String = text
 
 internal data class BilibiliDashSelection(
     val qualityId: Int,
+    val availableQualities: List<Int>,
     val width: Int,
     val height: Int,
     val durationSec: Long,
@@ -668,14 +712,20 @@ internal data class BilibiliDashSelection(
     val audioUrls: List<String>,
 )
 
-internal fun selectBilibiliDashStreams(dash: JsonObject): BilibiliDashSelection? {
+internal fun selectBilibiliDashStreams(dash: JsonObject, maxQn: Int = 0): BilibiliDashSelection? {
     val videos = (dash["video"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
         .filter { extractDashUrls(it).isNotEmpty() }
     if (videos.isEmpty()) return null
     // Android 9 电视无 AV1 硬解：优先选非 AV1（codecid != 13 且非 av01），4K 优先 HEVC，1080P 及以下优先 H.264
     val nonAv1 = videos.filterNot(::isAv1DashStream)
     val videoPool = nonAv1.ifEmpty { videos }
-    val bestVideo = videoPool.maxWithOrNull(
+    val availableQualities = videoPool.map { it.bint("id") }.filter { it > 0 }.distinct().sortedDescending()
+    val cappedPool = if (maxQn > 0) {
+        videoPool.filter { it.bint("id") <= maxQn }.ifEmpty { videoPool }
+    } else {
+        videoPool
+    }
+    val bestVideo = cappedPool.maxWithOrNull(
         compareBy<JsonObject>(
             { it.bint("id") },
             { dashCodecPriority(it) },
@@ -697,12 +747,27 @@ internal fun selectBilibiliDashStreams(dash: JsonObject): BilibiliDashSelection?
 
     return BilibiliDashSelection(
         qualityId = bestVideo.bint("id"),
+        availableQualities = availableQualities,
         width = bestVideo.bint("width"),
         height = bestVideo.bint("height"),
         durationSec = dash.blong("duration"),
         videoUrls = extractDashUrls(bestVideo),
         audioUrls = extractDashUrls(bestAudio),
     )
+}
+
+internal fun stripHtmlEmTags(raw: String): String {
+    if ('<' !in raw) return unescapeXmlEntities(raw)
+    val sb = StringBuilder(raw.length)
+    var inTag = false
+    for (ch in raw) {
+        when {
+            ch == '<' -> inTag = true
+            ch == '>' -> inTag = false
+            !inTag -> sb.append(ch)
+        }
+    }
+    return unescapeXmlEntities(sb.toString()).trim()
 }
 
 internal fun sanitizeResumePositionMs(rawMs: Long, durationSec: Int): Long {

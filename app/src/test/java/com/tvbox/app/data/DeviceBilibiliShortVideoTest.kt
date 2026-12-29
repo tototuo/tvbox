@@ -38,7 +38,19 @@ class DeviceBilibiliShortVideoTest {
         assertEquals(listOf("https://v/avc.m4s", "https://v/avc-bak.m4s"), selected.videoUrls)
         assertEquals(listOf("https://a/high.m4s", "https://a/high-bak.m4s"), selected.audioUrls)
         assertEquals("1080P", bilibiliQualityLabel(selected.qualityId))
+        assertEquals(listOf(80, 64), selected.availableQualities)
         assertEquals("4K", bilibiliQualityLabel(120))
+
+        val capped720 = selectBilibiliDashStreams(dash, maxQn = 64)
+        assertNotNull(capped720)
+        assertEquals(64, capped720!!.qualityId)
+        assertEquals(listOf("https://v/720.m4s"), capped720.videoUrls)
+    }
+
+    @Test
+    fun stripHtmlEmTagsRemovesHighlightTagsAndUnescapesEntities() {
+        assertEquals("电影 & 剪辑", stripHtmlEmTags("<em class=\"keyword\">电影</em> &amp; 剪辑"))
+        assertEquals("普通标题", stripHtmlEmTags("普通标题"))
     }
 
     @Test

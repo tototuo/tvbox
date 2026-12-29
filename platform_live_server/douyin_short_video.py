@@ -223,6 +223,47 @@ class DouyinShortVideo(ShortVideoProvider):
                 break
         return {"items": items, "cursor": str(refresh_idx + 3)}
 
+    def search(self, keyword: str, cursor: str = "") -> dict[str, Any]:
+        """按关键词搜索抖音视频。"""
+        clean = keyword.strip()
+        if not clean:
+            return {"items": [], "cursor": ""}
+        try:
+            offset = max(0, int(cursor.strip() or "0"))
+        except ValueError:
+            offset = 0
+        payload = self._signed_get_json(
+            "/aweme/v1/web/search/item/",
+            {
+                "search_channel": "aweme_video_web",
+                "enable_history": "1",
+                "keyword": clean,
+                "search_source": "normal_search",
+                "query_correct_type": "1",
+                "is_filter_search": "0",
+                "from_group_id": "",
+                "offset": str(offset),
+                "count": "15",
+            },
+        )
+        raw_list = payload.get("data")
+        if not isinstance(raw_list, list):
+            raw_list = []
+        items: list[dict[str, str]] = []
+        for entry in raw_list:
+            if not isinstance(entry, dict):
+                continue
+            aweme = entry.get("aweme_info") if isinstance(entry.get("aweme_info"), dict) else entry
+            parsed = self._parse_aweme(aweme)
+            if parsed is None:
+                continue
+            item, play = parsed
+            self._cache_put(item["id"], play)
+            items.append(item)
+        has_more = bool(payload.get("has_more"))
+        next_cursor = str(payload.get("cursor") or (offset + len(raw_list))) if has_more and items else ""
+        return {"items": items, "cursor": next_cursor}
+
     def video(self, item_id: str, token: str = "") -> dict[str, Any]:
         aweme_id = item_id.strip()
         if not aweme_id:

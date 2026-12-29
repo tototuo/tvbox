@@ -301,6 +301,14 @@ data class TvBoxUiState(
     val shortVideoHistoryCursor: String = "",
     val shortVideoHistoryLoading: Boolean = false,
     val shortVideoHistoryError: String? = null,
+    // 短视频关键词搜索浮层（竖向卡片列表，选中全屏播放，返回回到结果列表）
+    val shortVideoSearchVisible: Boolean = false,
+    val shortVideoSearchQuery: String = "",
+    val shortVideoSearchResults: List<ShortVideoItem> = emptyList(),
+    val shortVideoSearchCursor: String = "",
+    val shortVideoSearchLoading: Boolean = false,
+    val shortVideoSearchError: String? = null,
+    val shortVideoPlayingSearchResult: Boolean = false,
     val availableUpdate: AppUpdate? = null,
     val updateDialogVisible: Boolean = false,
     val updateChecking: Boolean = false,
@@ -456,7 +464,9 @@ class TvBoxViewModel(
     private var shortVideoCommentsJob: Job? = null
     private var shortVideoDanmakuJob: Job? = null
     private var shortVideoHistoryJob: Job? = null
+    private var shortVideoSearchJob: Job? = null
     private var savedShortVideoFeed: SavedShortVideoFeed? = null
+    private var savedFeedBeforeSearch: SavedShortVideoFeed? = null
     private val shortVideoPlayCache = mutableMapOf<String, ShortVideoPlay>() // 笔记 id → 播放地址（预取下一条）
     private val shortVideoPositionsMs = LinkedHashMap<String, Long>() // "${platform.id}:${item.id}" → 上次播放进度（ms）
     private val historyWriteMutex = Mutex()
@@ -865,8 +875,10 @@ class TvBoxViewModel(
         shortVideoCommentsJob?.cancel()
         shortVideoDanmakuJob?.cancel()
         shortVideoHistoryJob?.cancel()
+        shortVideoSearchJob?.cancel()
         shortVideoPlayCache.clear()
         savedShortVideoFeed = null
+        savedFeedBeforeSearch = null
         _state.update {
             it.copy(
                 shortVideoSourceSelected = true,
@@ -883,6 +895,13 @@ class TvBoxViewModel(
                 shortVideoComments = emptyList(),
                 shortVideoHistoryVisible = false,
                 shortVideoHistory = emptyList(),
+                shortVideoSearchVisible = false,
+                shortVideoSearchQuery = "",
+                shortVideoSearchResults = emptyList(),
+                shortVideoSearchCursor = "",
+                shortVideoSearchLoading = false,
+                shortVideoSearchError = null,
+                shortVideoPlayingSearchResult = false,
                 shortVideoHistoryCursor = "",
                 shortVideoHistoryLoading = false,
                 shortVideoHistoryError = null,
@@ -1104,8 +1123,9 @@ class TvBoxViewModel(
             prefetchShortVideo(state.shortVideoIndex + 1)
             return
         }
+        val maxQn = state.appSettings.shortVideoBilibiliMaxQn
         shortVideoPlayJob = viewModelScope.launch {
-            runCatching { shortVideoRepository.play(serviceUrl, item, platform) }
+            runCatching { shortVideoRepository.play(serviceUrl, item, platform, maxQn = maxQn) }
                 .onSuccess { play ->
                     shortVideoPlayCache[item.id] = play
                     if (_state.value.shortVideos.getOrNull(_state.value.shortVideoIndex)?.id == item.id) {
@@ -1157,8 +1177,9 @@ class TvBoxViewModel(
         }
         val serviceUrl = effectivePlatformLiveServiceUrl
         val platform = _state.value.shortVideoPlatform
+        val maxQn = _state.value.appSettings.shortVideoBilibiliMaxQn
         viewModelScope.launch {
-            runCatching { shortVideoRepository.play(serviceUrl, item, platform) }
+            runCatching { shortVideoRepository.play(serviceUrl, item, platform, maxQn = maxQn) }
                 .onSuccess { play ->
                     shortVideoPlayCache[item.id] = play
                     if (_state.value.shortVideos.getOrNull(_state.value.shortVideoIndex + 1)?.id == item.id) {
@@ -2052,12 +2073,151 @@ class TvBoxViewModel(
         _state.update { it.copy(appSettings = settings) }
     }
 
+    fun openShortVideoSearch() {
+        _state.update {
+            it.copy(
+                shortVideoSearchVisible = true,
+                shortVideoCommentsVisible = false,
+                shortVideoHistoryVisible = false,
+            )
+        }
+    }
+
+    fun closeShortVideoSearch() {
+        shortVideoSearchJob?.cancel()
+        val saved = savedFeedBeforeSearch
+        if (_state.value.shortVideoPlayingSearchResult && saved != null) {
+            savedFeedBeforeSearch = null
+            _state.update {
+                it.copy(
+                    shortVideoSearchVisible = false,
+                    shortVideoPlayingSearchResult = false,
+                    shortVideos = saved.videos,
+                    shortVideoIndex = saved.index.coerceIn(0, (saved.videos.size - 1).coerceAtLeast(0)),
+                    shortVideoCursor = saved.cursor,
+                    shortVideoPlay = null,
+                    shortVideoPrefetchPlay = null,
+                    shortVideoError = null,
+                )
+            }
+            resolveCurrentShortVideo()
+        } else {
+            _state.update { it.copy(shortVideoSearchVisible = false) }
+        }
+    }
+
+    fun searchShortVideos(keyword: String, append: Boolean = false) {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return
+        val state = _state.value
+        if (append && (state.shortVideoSearchLoading || state.shortVideoSearchCursor.isBlank())) return
+        val cursor = if (append) state.shortVideoSearchCursor else ""
+        val serviceUrl = effectivePlatformLiveServiceUrl
+        val platform = state.shortVideoPlatform
+        shortVideoSearchJob?.cancel()
+        _state.update {
+            it.copy(
+                shortVideoSearchQuery = clean,
+                shortVideoSearchLoading = true,
+                shortVideoSearchError = null,
+                shortVideoSearchResults = if (append) it.shortVideoSearchResults else emptyList(),
+                shortVideoSearchCursor = if (append) it.shortVideoSearchCursor else "",
+            )
+        }
+        shortVideoSearchJob = viewModelScope.launch {
+            runCatching { shortVideoRepository.search(serviceUrl, clean, cursor, platform) }
+                .onSuccess { page ->
+                    _state.update { cur ->
+                        val merged = if (append) {
+                            (cur.shortVideoSearchResults + page.items).distinctBy { it.id }
+                        } else {
+                            page.items.distinctBy { it.id }
+                        }
+                        cur.copy(
+                            shortVideoSearchResults = merged,
+                            shortVideoSearchCursor = page.cursor,
+                            shortVideoSearchLoading = false,
+                            shortVideoSearchError = if (merged.isEmpty()) "未找到相关视频" else null,
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _state.update {
+                        it.copy(
+                            shortVideoSearchLoading = false,
+                            shortVideoSearchError = error.userMessage(),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun playShortVideoSearchResult(index: Int) {
+        val state = _state.value
+        val results = state.shortVideoSearchResults
+        if (index !in results.indices) return
+        if (!state.shortVideoPlayingSearchResult && state.shortVideos.isNotEmpty()) {
+            savedFeedBeforeSearch = SavedShortVideoFeed(
+                videos = state.shortVideos,
+                index = state.shortVideoIndex,
+                cursor = state.shortVideoCursor,
+            )
+        }
+        shortVideoCommentsJob?.cancel()
+        shortVideoDanmakuJob?.cancel()
+        _state.update {
+            it.copy(
+                shortVideoSearchVisible = false,
+                shortVideoPlayingSearchResult = true,
+                shortVideoAuthorMode = null,
+                shortVideos = results,
+                shortVideoIndex = index,
+                shortVideoCursor = it.shortVideoSearchCursor,
+                shortVideoPlay = null,
+                shortVideoPrefetchPlay = null,
+                shortVideoError = null,
+                shortVideoCommentsVisible = false,
+                shortVideoComments = emptyList(),
+            )
+        }
+        resolveCurrentShortVideo()
+    }
+
+    fun returnToShortVideoSearchResults() {
+        _state.update {
+            it.copy(
+                shortVideoSearchVisible = true,
+                shortVideoCommentsVisible = false,
+                shortVideoHistoryVisible = false,
+            )
+        }
+    }
+
     fun updateShortVideoAutoNext(enabled: Boolean) {
         val current = _state.value
         if (!current.appSettingsLoaded || current.appSettings.shortVideoAutoNext == enabled) return
         val settings = current.appSettings.copy(shortVideoAutoNext = enabled)
         saveSettings(settings)
         _state.update { it.copy(appSettings = settings) }
+    }
+
+    fun updateShortVideoBilibiliMaxQn(maxQn: Int, currentPositionMs: Long) {
+        val current = _state.value
+        val normalized = maxQn.coerceAtLeast(0)
+        if (current.appSettingsLoaded && current.appSettings.shortVideoBilibiliMaxQn != normalized) {
+            val settings = current.appSettings.copy(shortVideoBilibiliMaxQn = normalized)
+            saveSettings(settings)
+            _state.update { it.copy(appSettings = settings) }
+        }
+        val item = current.shortVideos.getOrNull(current.shortVideoIndex)
+        if (item != null && currentPositionMs >= 3_000L) {
+            val key = "${current.shortVideoPlatform.id}:${item.id}"
+            shortVideoPositionsMs[key] = currentPositionMs
+        }
+        shortVideoPlayCache.clear()
+        _state.update { it.copy(shortVideoPlay = null, shortVideoPrefetchPlay = null) }
+        resolveCurrentShortVideo()
     }
 
     fun updateShowPlaybackClock(show: Boolean) {

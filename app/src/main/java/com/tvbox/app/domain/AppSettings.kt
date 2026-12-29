@@ -29,6 +29,8 @@ data class AppSettings(
     val mp2AudioEnabled: Boolean = true,
     val preferIpv4Dns: Boolean = false,
     val shortVideoAutoNext: Boolean = true,
+    /** B站短视频画质上限：0=自动最高，120=4K，116=1080P60，80=1080P，64=720P */
+    val shortVideoBilibiliMaxQn: Int = 0,
     val showPlaybackClock: Boolean = true,
     val showPlaybackProgressLine: Boolean = true,
     val videoScaleMode: VideoScaleMode = VideoScaleMode.Fit,

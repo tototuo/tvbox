@@ -47,8 +47,6 @@ internal class ForkPlatformLiveRepository(
     private val deviceDelegate: PlatformLiveRepository = DefaultPlatformLiveRepository(),
     private val bilibiliSession: DeviceBilibiliSession = DeviceBilibiliSession(),
     private val douyuResolver: DeviceDouyuResolver? = null,
-    private val huyaResolver: DeviceHuyaResolver = DeviceHuyaResolver(),
-    private val kuaishouResolver: DeviceKuaishouResolver = DeviceKuaishouResolver(),
     private val serviceUrlProvider: () -> String = { "" },
 ) : PlatformLiveRepository {
     private val client = OkHttpClient.Builder()
@@ -107,9 +105,6 @@ internal class ForkPlatformLiveRepository(
         categoryId: String,
         page: Int,
     ): PlatformLiveRoomsPage = withContext(Dispatchers.IO) {
-        if (site.trim().lowercase() == "kuaishou") {
-            return@withContext kuaishouResolver.getRooms(categoryId, page)
-        }
         if (isDeviceSite(site)) return@withContext deviceDelegate.getRooms(site, categoryId, page)
         val body = get(
             serviceUrlProvider(),
@@ -132,22 +127,14 @@ internal class ForkPlatformLiveRepository(
         if (site == "bilibili") {
             return@withContext bilibiliSession.resolveRoom(room)
         }
-        if (site == "huya") {
-            val resolved = runCatching { huyaResolver.resolve(room) }
-            if (resolved.isSuccess) return@withContext resolved.getOrThrow()
-            if (resolved.exceptionOrNull()?.message?.contains("未开播") == true) throw resolved.exceptionOrNull()!!
-            if (serviceUrlProvider().isBlank()) return@withContext deviceDelegate.resolve(room, forceRefresh)
-        } else if (site == "douyu" && douyuResolver != null) {
+        if (site == "douyu" && douyuResolver != null) {
             val resolved = runCatching { douyuResolver.resolve(room) }
             if (resolved.isSuccess) return@withContext resolved.getOrThrow()
             if (resolved.exceptionOrNull()?.message?.contains("未开播") == true) throw resolved.exceptionOrNull()!!
-            // 端侧 WebView 不可用等异常时，如果配了服务端则自动兜底
-            if (serviceUrlProvider().isBlank()) throw resolved.exceptionOrNull()!!
-        } else if (site == "kuaishou") {
-            val resolved = kuaishouResolver.resolve(room, forceRefresh)
-            if (resolved != null) return@withContext resolved
-            return@withContext deviceDelegate.resolve(room, forceRefresh)
-        } else if (isDeviceSite(site)) {
+            val fallback = deviceDelegate.resolve(room, forceRefresh)
+            return@withContext fallback.copy(candidates = rankLiveCandidatesBySpeed(fallback.candidates))
+        }
+        if (isDeviceSite(site)) {
             val resolved = deviceDelegate.resolve(room, forceRefresh)
             return@withContext resolved.copy(candidates = rankLiveCandidatesBySpeed(resolved.candidates))
         }

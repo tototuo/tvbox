@@ -179,6 +179,28 @@ class XhsShortVideo(ShortVideoProvider):
                     break
             return {"items": items, "cursor": json.dumps(state)}
 
+    def search(self, keyword: str, cursor: str = "") -> dict[str, object]:
+        """按关键词搜索小红书视频笔记（note_type=1 仅视频）。"""
+        clean = keyword.strip()
+        if not clean:
+            return {"items": [], "cursor": ""}
+        try:
+            page = max(1, int(cursor.strip() or "1"))
+        except ValueError:
+            page = 1
+        with self._lock:
+            apis = self._ensure_apis()
+            ok, msg, res = apis.search_note(query=clean, page=page, note_type=1)
+            if not ok:
+                err = extract_xhs_error(msg, res)
+                self._apis = None if "登录" in err else self._apis
+                raise PlatformResolverError(f"小红书搜索失败：{err}")
+            data = (res or {}).get("data") or {}
+            raw = data.get("items") or []
+            items = [video for video in (parse_feed_item(item) for item in raw) if video]
+            has_more = bool(data.get("has_more"))
+            return {"items": items, "cursor": str(page + 1) if has_more and items else ""}
+
     def author_videos(self, author_id: str, cursor: str = "") -> dict[str, object]:
         """拉取指定小红书博主的视频笔记列表。"""
         uid = author_id.strip()
