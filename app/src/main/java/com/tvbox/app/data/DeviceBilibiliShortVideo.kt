@@ -63,6 +63,7 @@ internal class DeviceBilibiliShortVideo(
                 cover = normalizeHttpsUrl(entry.bstr("pic")),
                 likes = formatBiliCount(stat?.blong("like") ?: 0L),
                 duration = formatBiliDuration(entry.blong("duration")),
+                publishTime = formatBiliPublishDate(entry.blong("pubdate")),
             )
         }
         ShortVideoPage(items = items, cursor = (freshIdx + 1).toString())
@@ -369,6 +370,7 @@ internal class DeviceBilibiliShortVideo(
                 cover = normalizeHttpsUrl(entry.bstr("cover")),
                 likes = formatBiliTime(entry.blong("view_at")),
                 duration = formatBiliDuration(entry.blong("duration")),
+                publishTime = formatBiliPublishDate(entry.blong("pubdate")),
             )
         }
         val cur = data["cursor"] as? JsonObject
@@ -408,6 +410,7 @@ internal class DeviceBilibiliShortVideo(
                 cover = normalizeHttpsUrl(entry.bstr("pic")),
                 likes = formatBiliCount(entry.blong("play")),
                 duration = normalizeBiliDurationText(entry.bstr("duration")),
+                publishTime = formatBiliPublishDate(entry.blong("pubdate")),
             )
         }
         val numPages = data.bint("numPages", 1)
@@ -444,6 +447,7 @@ internal class DeviceBilibiliShortVideo(
                 cover = normalizeHttpsUrl(entry.bstr("pic")),
                 likes = formatBiliCount(entry.blong("play")),
                 duration = normalizeBiliDurationText(entry.bstr("length")),
+                publishTime = formatBiliPublishDate(entry.blong("created")),
             )
         }
         val totalCount = (data["page"] as? JsonObject)?.blong("count") ?: 0L
@@ -865,6 +869,20 @@ internal fun formatBiliCount(value: Long): String = when {
     value <= 0L -> ""
     value >= 10_000L -> String.format(Locale.US, "%.1f万", value / 10_000.0)
     else -> value.toString()
+}
+
+internal fun formatBiliPublishDate(epochSeconds: Long): String {
+    if (epochSeconds <= 0L) return ""
+    return runCatching {
+        val nowCal = java.util.Calendar.getInstance()
+        val targetCal = java.util.Calendar.getInstance().apply { timeInMillis = epochSeconds * 1000L }
+        val pattern = if (nowCal.get(java.util.Calendar.YEAR) == targetCal.get(java.util.Calendar.YEAR)) {
+            "MM-dd"
+        } else {
+            "yyyy-MM-dd"
+        }
+        SimpleDateFormat(pattern, Locale.CHINA).format(Date(epochSeconds * 1000L))
+    }.getOrDefault("")
 }
 
 private fun formatBiliTime(epochSeconds: Long): String {

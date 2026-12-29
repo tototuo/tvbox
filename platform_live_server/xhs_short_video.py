@@ -376,6 +376,11 @@ def parse_feed_item(item: dict) -> dict | None:
     cover = card.get("cover") or {}
     video_meta = card.get("video") if isinstance(card.get("video"), dict) else {}
     capa = video_meta.get("capa") if isinstance(video_meta.get("capa"), dict) else {}
+    publish_time = ""
+    for tag in (card.get("corner_tag_info") or []):
+        if isinstance(tag, dict) and tag.get("type") == "publish_time" and tag.get("text"):
+            publish_time = str(tag.get("text")).strip()
+            break
     return {
         "id": note_id,
         "xsecToken": str(item.get("xsec_token") or ""),
@@ -385,6 +390,7 @@ def parse_feed_item(item: dict) -> dict | None:
         "cover": str(cover.get("url_default") or cover.get("url") or ""),
         "likes": str((card.get("interact_info") or {}).get("liked_count") or ""),
         "duration": _format_duration_sec(capa.get("duration") or video_meta.get("duration")),
+        "publishTime": publish_time,
     }
 
 

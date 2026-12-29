@@ -69,6 +69,7 @@ data class ShortVideoItem(
     val cover: String = "",
     val likes: String = "",
     val duration: String = "",
+    val publishTime: String = "",
 )
 
 @Serializable

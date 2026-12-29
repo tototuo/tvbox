@@ -160,6 +160,12 @@ class DouyinShortVideo(ShortVideoProvider):
         duration_ms = int(video_obj.get("duration") or 0)
         duration_sec = max(0, duration_ms // 1000) if duration_ms > 1000 else max(0, duration_ms)
         duration_str = f"{duration_sec // 60:02d}:{duration_sec % 60:02d}" if duration_sec > 0 else ""
+        create_ts = int(entry.get("create_time") or 0)
+        publish_time = ""
+        if create_ts > 0:
+            now_tm = time.localtime()
+            item_tm = time.localtime(create_ts)
+            publish_time = time.strftime("%m-%d" if now_tm.tm_year == item_tm.tm_year else "%Y-%m-%d", item_tm)
         item = {
             "id": aweme_id,
             "xsecToken": "",
@@ -168,6 +174,7 @@ class DouyinShortVideo(ShortVideoProvider):
             "cover": cover,
             "likes": likes_str,
             "duration": duration_str,
+            "publishTime": publish_time,
         }
         play = {
             "url": urls[0],

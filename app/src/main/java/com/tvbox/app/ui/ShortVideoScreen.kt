@@ -528,15 +528,29 @@ private fun ShortVideoGridCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            text = if (item.author.isNotBlank()) "@${item.author}" else " ",
-            modifier = Modifier.padding(horizontal = 10.dp),
-            color = Color(0xFF9FB0C8),
-            style = MaterialTheme.typography.labelMedium,
-            minLines = 1,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (item.author.isNotBlank()) "@${item.author}" else " ",
+                modifier = Modifier.weight(1f),
+                color = Color(0xFF9FB0C8),
+                style = MaterialTheme.typography.labelMedium,
+                minLines = 1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (item.publishTime.isNotBlank()) {
+                Text(
+                    text = item.publishTime,
+                    color = Color(0xFF8896AC),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -1158,6 +1172,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                         Row(modifier = Modifier.padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             val meta = Color(0xFFCCCCCC)
                             if (it.author.isNotBlank()) Text("@${it.author}", color = meta, style = MaterialTheme.typography.bodySmall)
+                            if (it.publishTime.isNotBlank()) Text(it.publishTime, color = meta, style = MaterialTheme.typography.bodySmall)
                             if (platform.supportsInteract) {
                                 Text(
                                     text = if (play?.liked == true) "♥ 已赞 ${play.likedCount.ifBlank { it.likes }}" else "♥ ${play?.likedCount?.ifBlank { null } ?: it.likes.ifBlank { "赞" }}",
