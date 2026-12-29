@@ -1231,7 +1231,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                         },
                         modifier = if (!platform.supportsInteract) Modifier.focusRequester(controlBarFirstFocus) else Modifier,
                     )
-                    if (item != null && item.authorId.isNotBlank()) {
+                    if (state.shortVideoAuthorMode == null && item != null && item.authorId.isNotBlank()) {
                         ShortVideoControlButton(
                             text = "TA的主页",
                             onClick = {
