@@ -491,6 +491,19 @@ private fun ShortVideoGridCard(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+            if (item.duration.isNotBlank()) {
+                Text(
+                    text = item.duration,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xB3000000))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
             if (item.likes.isNotBlank()) {
                 Text(
                     text = item.likes,

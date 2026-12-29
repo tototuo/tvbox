@@ -352,6 +352,18 @@ def is_web_restricted_note_id(note_id: str) -> bool:
     return len(note_id) == 24 and note_id[8:16] == "00000002"
 
 
+def _format_duration_sec(raw: object) -> str:
+    try:
+        sec = int(float(raw or 0))
+    except (TypeError, ValueError):
+        return ""
+    if sec <= 0:
+        return ""
+    if sec >= 3600:
+        return f"{sec // 3600}:{(sec % 3600) // 60:02d}:{sec % 60:02d}"
+    return f"{sec // 60:02d}:{sec % 60:02d}"
+
+
 def parse_feed_item(item: dict) -> dict | None:
     """首页推荐的一项 → 视频笔记摘要；图文笔记或 Web 端受限笔记返回 None。"""
     card = item.get("note_card") if isinstance(item, dict) else None
@@ -362,6 +374,8 @@ def parse_feed_item(item: dict) -> dict | None:
         return None
     user = card.get("user") or {}
     cover = card.get("cover") or {}
+    video_meta = card.get("video") if isinstance(card.get("video"), dict) else {}
+    capa = video_meta.get("capa") if isinstance(video_meta.get("capa"), dict) else {}
     return {
         "id": note_id,
         "xsecToken": str(item.get("xsec_token") or ""),
@@ -370,6 +384,7 @@ def parse_feed_item(item: dict) -> dict | None:
         "authorId": str(user.get("user_id") or ""),
         "cover": str(cover.get("url_default") or cover.get("url") or ""),
         "likes": str((card.get("interact_info") or {}).get("liked_count") or ""),
+        "duration": _format_duration_sec(capa.get("duration") or video_meta.get("duration")),
     }
 
 

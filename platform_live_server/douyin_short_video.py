@@ -157,6 +157,9 @@ class DouyinShortVideo(ShortVideoProvider):
         cover = str(cover_list[0]).strip() if cover_list else ""
         likes_str = _format_count(stats.get("digg_count"))
         collect_str = _format_count(stats.get("collect_count"))
+        duration_ms = int(video_obj.get("duration") or 0)
+        duration_sec = max(0, duration_ms // 1000) if duration_ms > 1000 else max(0, duration_ms)
+        duration_str = f"{duration_sec // 60:02d}:{duration_sec % 60:02d}" if duration_sec > 0 else ""
         item = {
             "id": aweme_id,
             "xsecToken": "",
@@ -164,6 +167,7 @@ class DouyinShortVideo(ShortVideoProvider):
             "author": str(author.get("nickname") or "").strip(),
             "cover": cover,
             "likes": likes_str,
+            "duration": duration_str,
         }
         play = {
             "url": urls[0],

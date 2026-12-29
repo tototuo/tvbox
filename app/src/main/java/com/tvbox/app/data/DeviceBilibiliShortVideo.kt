@@ -62,6 +62,7 @@ internal class DeviceBilibiliShortVideo(
                 authorId = owner?.bstr("mid").orEmpty(),
                 cover = normalizeHttpsUrl(entry.bstr("pic")),
                 likes = formatBiliCount(stat?.blong("like") ?: 0L),
+                duration = formatBiliDuration(entry.blong("duration")),
             )
         }
         ShortVideoPage(items = items, cursor = (freshIdx + 1).toString())
@@ -367,6 +368,7 @@ internal class DeviceBilibiliShortVideo(
                 authorId = entry.bstr("author_mid"),
                 cover = normalizeHttpsUrl(entry.bstr("cover")),
                 likes = formatBiliTime(entry.blong("view_at")),
+                duration = formatBiliDuration(entry.blong("duration")),
             )
         }
         val cur = data["cursor"] as? JsonObject
@@ -405,6 +407,7 @@ internal class DeviceBilibiliShortVideo(
                 authorId = entry.bstr("mid"),
                 cover = normalizeHttpsUrl(entry.bstr("pic")),
                 likes = formatBiliCount(entry.blong("play")),
+                duration = normalizeBiliDurationText(entry.bstr("duration")),
             )
         }
         val numPages = data.bint("numPages", 1)
@@ -440,6 +443,7 @@ internal class DeviceBilibiliShortVideo(
                 authorId = mid,
                 cover = normalizeHttpsUrl(entry.bstr("pic")),
                 likes = formatBiliCount(entry.blong("play")),
+                duration = normalizeBiliDurationText(entry.bstr("length")),
             )
         }
         val totalCount = (data["page"] as? JsonObject)?.blong("count") ?: 0L
@@ -830,6 +834,31 @@ private fun extractDashUrls(stream: JsonObject): List<String> {
         if (url.isNotEmpty() && url !in out) out.add(url)
     }
     return out
+}
+
+internal fun formatBiliDuration(seconds: Long): String {
+    if (seconds <= 0L) return ""
+    val h = seconds / 3600L
+    val m = (seconds % 3600L) / 60L
+    val s = seconds % 60L
+    return if (h > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%02d:%02d", m, s)
+    }
+}
+
+private fun normalizeBiliDurationText(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return ""
+    clean.toLongOrNull()?.let { return formatBiliDuration(it) }
+    val parts = clean.split(":")
+    if (parts.size == 2) {
+        val m = parts[0].toLongOrNull()
+        val s = parts[1].toLongOrNull()
+        if (m != null && s != null) return String.format(Locale.US, "%02d:%02d", m, s)
+    }
+    return clean
 }
 
 internal fun formatBiliCount(value: Long): String = when {
