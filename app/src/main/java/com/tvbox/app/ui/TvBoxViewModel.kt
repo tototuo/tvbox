@@ -270,9 +270,10 @@ data class TvBoxUiState(
     val douyinLoginQrUrl: String? = null,
     val douyinLoginMessage: String = "",
     val douyinLoginExpired: Boolean = false,
-    // 短视频：先选来源（小红书 / 抖音），目前只实现了小红书
+    // 短视频浏览页（4 列卡片网格）与全屏播放器切换
     val shortVideoSourceSelected: Boolean = false,
-    val shortVideoPlatform: ShortVideoPlatform = ShortVideoPlatform.Xiaohongshu,
+    val shortVideoPlayerActive: Boolean = false,
+    val shortVideoPlatform: ShortVideoPlatform = ShortVideoPlatform.Bilibili,
     val xhsLogin: XhsLoginStatus? = null, // null：还没查到
     val xhsLoginError: String? = null,
     val xhsLoginDialogVisible: Boolean = false,
@@ -861,11 +862,73 @@ class TvBoxViewModel(
         }
     }
 
-    /** 进入短视频的来源选择页（哔哩哔哩 / 小红书 / 抖音）。 */
+    /** 进入短视频卡片浏览页（默认 B 站或上次平台，直接展示 4 列视频卡片网格）。 */
     fun openShortVideo() {
-        _state.update { it.copy(screen = TvScreen.ShortVideo, shortVideoSourceSelected = false, shortVideoError = null) }
-        refreshXhsLoginStatus() // 平台选择页显示当前登录的账号
+        val current = _state.value
+        val targetPlatform = current.shortVideoPlatform
+        _state.update {
+            it.copy(
+                screen = TvScreen.ShortVideo,
+                shortVideoSourceSelected = true,
+                shortVideoPlayerActive = false,
+                shortVideoError = null,
+                shortVideoCommentsVisible = false,
+                shortVideoHistoryVisible = false,
+            )
+        }
+        refreshXhsLoginStatus()
         refreshBilibiliLoginStatus()
+        if (current.shortVideos.isEmpty()) {
+            openShortVideoPlatform(targetPlatform)
+        }
+    }
+
+    /** 点击卡片网格中的某条视频进入全屏播放。 */
+    fun playShortVideoAt(index: Int) {
+        val state = _state.value
+        if (index !in state.shortVideos.indices) return
+        shortVideoCommentsJob?.cancel()
+        shortVideoDanmakuJob?.cancel()
+        _state.update {
+            it.copy(
+                shortVideoPlayerActive = true,
+                shortVideoIndex = index,
+                shortVideoPlay = null,
+                shortVideoPrefetchPlay = null,
+                shortVideoDanmaku = emptyList(),
+                shortVideoError = null,
+                shortVideoCommentsVisible = false,
+                shortVideoComments = emptyList(),
+                shortVideoHistoryVisible = false,
+            )
+        }
+        if (index >= state.shortVideos.size - 3) loadMoreShortVideos()
+        resolveCurrentShortVideo()
+    }
+
+    /** 退出全屏播放器回到卡片网格（推荐网格 / UP主作品网格 / 搜索结果网格）。 */
+    fun exitShortVideoPlayer() {
+        shortVideoPlayJob?.cancel()
+        shortVideoCommentsJob?.cancel()
+        shortVideoDanmakuJob?.cancel()
+        val wasSearch = _state.value.shortVideoPlayingSearchResult
+        _state.update {
+            it.copy(
+                shortVideoPlayerActive = false,
+                shortVideoPlay = null,
+                shortVideoPrefetchPlay = null,
+                shortVideoDanmaku = emptyList(),
+                shortVideoCommentsVisible = false,
+                shortVideoHistoryVisible = false,
+                shortVideoSearchVisible = if (wasSearch) true else it.shortVideoSearchVisible,
+            )
+        }
+    }
+
+    /** 刷新当前平台推荐流（换一换）。 */
+    fun refreshShortVideoFeed() {
+        val platform = _state.value.shortVideoPlatform
+        openShortVideoPlatform(platform)
     }
 
     fun openShortVideoPlatform(platform: ShortVideoPlatform) {
@@ -882,6 +945,7 @@ class TvBoxViewModel(
         _state.update {
             it.copy(
                 shortVideoSourceSelected = true,
+                shortVideoPlayerActive = false,
                 shortVideoPlatform = platform,
                 shortVideos = emptyList(),
                 shortVideoIndex = 0,
@@ -956,7 +1020,7 @@ class TvBoxViewModel(
                             } else null,
                         )
                     }
-                    if (wasEmpty) resolveCurrentShortVideo()
+                    if (wasEmpty && _state.value.shortVideoPlayerActive) resolveCurrentShortVideo()
                 }
                 .onFailure { error ->
                     _state.update { it.copy(shortVideoLoading = false, shortVideoError = error.userMessage()) }
@@ -984,6 +1048,7 @@ class TvBoxViewModel(
         shortVideoHistoryJob?.cancel()
         _state.update {
             it.copy(
+                shortVideoPlayerActive = false,
                 shortVideoAuthorMode = ShortVideoAuthorMode(authorId = authorId, authorName = item.author.ifBlank { authorId }),
                 shortVideos = emptyList(),
                 shortVideoIndex = 0,
@@ -1012,6 +1077,7 @@ class TvBoxViewModel(
             val idx = saved.index.coerceIn(0, saved.videos.lastIndex)
             _state.update {
                 it.copy(
+                    shortVideoPlayerActive = false,
                     shortVideoAuthorMode = null,
                     shortVideos = saved.videos,
                     shortVideoIndex = idx,
@@ -1025,7 +1091,6 @@ class TvBoxViewModel(
                     shortVideoComments = emptyList(),
                 )
             }
-            resolveCurrentShortVideo()
         } else {
             _state.update {
                 it.copy(
@@ -1281,6 +1346,7 @@ class TvBoxViewModel(
                 mutable.toList() to insertAt
             }
             state.copy(
+                shortVideoPlayerActive = true,
                 shortVideos = nextList,
                 shortVideoIndex = nextIndex,
                 shortVideoPlay = null,
@@ -2090,6 +2156,7 @@ class TvBoxViewModel(
             savedFeedBeforeSearch = null
             _state.update {
                 it.copy(
+                    shortVideoPlayerActive = false,
                     shortVideoSearchVisible = false,
                     shortVideoPlayingSearchResult = false,
                     shortVideos = saved.videos,
@@ -2100,9 +2167,8 @@ class TvBoxViewModel(
                     shortVideoError = null,
                 )
             }
-            resolveCurrentShortVideo()
         } else {
-            _state.update { it.copy(shortVideoSearchVisible = false) }
+            _state.update { it.copy(shortVideoSearchVisible = false, shortVideoPlayingSearchResult = false) }
         }
     }
 
@@ -2168,6 +2234,7 @@ class TvBoxViewModel(
         shortVideoDanmakuJob?.cancel()
         _state.update {
             it.copy(
+                shortVideoPlayerActive = true,
                 shortVideoSearchVisible = false,
                 shortVideoPlayingSearchResult = true,
                 shortVideoAuthorMode = null,
@@ -2185,8 +2252,15 @@ class TvBoxViewModel(
     }
 
     fun returnToShortVideoSearchResults() {
+        shortVideoPlayJob?.cancel()
+        shortVideoCommentsJob?.cancel()
+        shortVideoDanmakuJob?.cancel()
         _state.update {
             it.copy(
+                shortVideoPlayerActive = false,
+                shortVideoPlay = null,
+                shortVideoPrefetchPlay = null,
+                shortVideoDanmaku = emptyList(),
                 shortVideoSearchVisible = true,
                 shortVideoCommentsVisible = false,
                 shortVideoHistoryVisible = false,
@@ -4201,29 +4275,32 @@ class TvBoxViewModel(
                 true
             }
             TvScreen.ShortVideo -> {
-                // 评论区开着先关评论；在作者主页流里按返回回推荐流；在推荐流按返回回来源选择页；在选择页按返回回首页
+                // 抽屉优先关；全屏播放器退回卡片网格；搜索/UP主网格退回推荐网格；推荐网格退回首页
                 if (current.shortVideoHistoryVisible) {
                     closeShortVideoHistory()
                 } else if (current.shortVideoCommentsVisible) {
                     closeShortVideoComments()
+                } else if (current.shortVideoPlayerActive) {
+                    exitShortVideoPlayer()
+                } else if (current.shortVideoSearchVisible) {
+                    closeShortVideoSearch()
                 } else if (current.shortVideoAuthorMode != null) {
                     exitShortVideoAuthorFeed()
-                } else if (current.shortVideoSourceSelected) {
+                } else {
                     shortVideoFeedJob?.cancel()
                     shortVideoPlayJob?.cancel()
                     shortVideoCommentsJob?.cancel()
                     shortVideoDanmakuJob?.cancel()
                     shortVideoHistoryJob?.cancel()
+                    shortVideoSearchJob?.cancel()
                     _state.update {
                         it.copy(
-                            shortVideoSourceSelected = false,
+                            screen = TvScreen.Home,
                             shortVideoDanmaku = emptyList(),
                             shortVideoHistoryVisible = false,
                             xhsLoginDialogVisible = false,
                         )
                     }
-                } else {
-                    _state.update { it.copy(screen = TvScreen.Home) }
                 }
                 true
             }
