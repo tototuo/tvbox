@@ -1047,6 +1047,7 @@ class TvBoxViewModel(
                 videos = current.shortVideos,
                 index = current.shortVideoIndex,
                 cursor = current.shortVideoCursor,
+                returnToPlayer = current.shortVideoPlayerActive,
             )
         }
         shortVideoFeedJob?.cancel()
@@ -1085,7 +1086,7 @@ class TvBoxViewModel(
             val idx = saved.index.coerceIn(0, saved.videos.lastIndex)
             _state.update {
                 it.copy(
-                    shortVideoPlayerActive = false,
+                    shortVideoPlayerActive = saved.returnToPlayer,
                     shortVideoAuthorMode = null,
                     shortVideos = saved.videos,
                     shortVideoIndex = idx,
@@ -1098,6 +1099,9 @@ class TvBoxViewModel(
                     shortVideoCommentsVisible = false,
                     shortVideoComments = emptyList(),
                 )
+            }
+            if (saved.returnToPlayer) {
+                resolveCurrentShortVideo()
             }
         } else {
             _state.update {
@@ -5198,4 +5202,5 @@ private data class SavedShortVideoFeed(
     val videos: List<ShortVideoItem>,
     val index: Int,
     val cursor: String,
+    val returnToPlayer: Boolean = false,
 )
