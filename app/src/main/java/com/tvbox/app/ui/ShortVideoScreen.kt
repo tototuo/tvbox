@@ -1200,6 +1200,21 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                                 }
                             } else null,
                         )
+                        if (platform.supportsTriple) {
+                            ShortVideoControlButton(
+                                text = if (play?.coined == true) "◉ 已投币" else "◎ 投币",
+                                active = play?.coined == true,
+                                activeColor = Color(0xFF00AEEC),
+                                onClick = {
+                                    if (play?.coined != true) {
+                                        actions.coinShortVideo()
+                                        seekHint = "已投币"
+                                        seekHintCount++
+                                    }
+                                    showInfo()
+                                },
+                            )
+                        }
                         ShortVideoControlButton(
                             text = if (play?.collected == true) "★ 已收藏" else "★ 收藏",
                             active = play?.collected == true,
@@ -1276,18 +1291,6 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                 onOpenDanmakuSettings = {
                     moreDrawerVisible = false
                     danmakuSettingsVisible = true
-                },
-                onCoin = {
-                    if (play?.coined != true) {
-                        actions.coinShortVideo()
-                        seekHint = "已投币"
-                        seekHintCount++
-                    }
-                },
-                onOpenHistory = {
-                    moreDrawerVisible = false
-                    actions.toggleShortVideoHistory()
-                    runCatching { focus.requestFocus() }
                 },
                 modifier = Modifier.align(Alignment.CenterEnd),
             )
@@ -1647,8 +1650,6 @@ private fun ShortVideoMoreDrawer(
     onSelectSpeed: (Int) -> Unit,
     onToggleAutoNext: (Boolean) -> Unit,
     onOpenDanmakuSettings: () -> Unit,
-    onCoin: () -> Unit,
-    onOpenHistory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val firstFocus = remember { FocusRequester() }
@@ -1742,29 +1743,6 @@ private fun ShortVideoMoreDrawer(
                             active = state.appSettings.platformLiveDanmakuEnabled,
                             onClick = onOpenDanmakuSettings,
                         )
-                    }
-                }
-            }
-            if (platform.supportsTriple || platform.supportsHistoryList) {
-                item(key = "more_actions") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("其他", color = Color(0xFFB8C4D8), style = MaterialTheme.typography.bodyMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (platform.supportsTriple) {
-                                ShortVideoControlButton(
-                                    text = if (play?.coined == true) "◉ 已投币" else "◎ 投币",
-                                    active = play?.coined == true,
-                                    activeColor = Color(0xFF00AEEC),
-                                    onClick = onCoin,
-                                )
-                            }
-                            if (platform.supportsHistoryList) {
-                                ShortVideoControlButton(
-                                    text = "历史记录",
-                                    onClick = onOpenHistory,
-                                )
-                            }
-                        }
                     }
                 }
             }
