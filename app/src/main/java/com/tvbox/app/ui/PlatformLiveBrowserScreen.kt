@@ -36,9 +36,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -73,6 +76,19 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
     val favorites = state.platformLiveDestination == PlatformLiveDestination.Favorites
     val favoriteFocus = remember { FocusRequester() }
     val siteFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val categoryGroupFocus = remember { FocusRequester() }
+    val selectedCategoryFocus = remember { FocusRequester() }
+    val firstCategoryFocus = remember { FocusRequester() }
+    var categoryGroupAttachCount by remember { mutableIntStateOf(0) }
+    var selectedCategoryAttachCount by remember { mutableIntStateOf(0) }
+    var firstCategoryAttachCount by remember { mutableIntStateOf(0) }
+    val categoryRowDownTarget = when {
+        favorites || state.platformLiveParentCategories.isEmpty() -> FocusRequester.Default
+        selectedCategoryAttachCount > 0 -> selectedCategoryFocus
+        firstCategoryAttachCount > 0 -> firstCategoryFocus
+        categoryGroupAttachCount > 0 -> categoryGroupFocus
+        else -> FocusRequester.Default
+    }
     var restoreRoomFocus by remember { mutableStateOf(true) }
     var accountsVisible by remember { mutableStateOf(false) }
     var searchDialogVisible by remember { mutableStateOf(false) }
@@ -230,7 +246,9 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                                     PlatformLiveOption(
                                         text = site.name,
                                         selected = !favorites && site.id == activeSiteId,
-                                        modifier = Modifier.focusRequester(requester),
+                                        modifier = Modifier
+                                            .focusRequester(requester)
+                                            .focusProperties { down = categoryRowDownTarget },
                                         platform = true,
                                         shortcutKey = (index + 1).takeIf { it <= 9 },
                                         onClick = { onSite(site) },
@@ -246,15 +264,22 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                                     PlatformLiveOption(
                                         text = if (query.isNotEmpty()) "搜索：$query" else "搜索",
                                         selected = query.isNotEmpty() || searchDialogVisible,
+                                        modifier = Modifier.focusProperties { down = categoryRowDownTarget },
                                         onClick = { searchDialogVisible = true },
                                     )
                                 }
                                 PlatformLiveOption(
                                     text = "账号",
                                     selected = accountsVisible,
+                                    modifier = Modifier.focusProperties { down = categoryRowDownTarget },
                                     onClick = { accountsVisible = true },
                                 )
-                                PlatformLiveFavoriteOption(favorites, favoriteFocus, onFavorites)
+                                PlatformLiveFavoriteOption(
+                                    selected = favorites,
+                                    focus = favoriteFocus,
+                                    onClick = onFavorites,
+                                    downFocus = categoryRowDownTarget,
+                                )
                             }
                         }
                         if (!favorites && state.platformLiveParentCategories.isNotEmpty()) {
@@ -264,13 +289,26 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 if (state.platformLiveParentCategories.size > 1) {
+                                    DisposableEffect(Unit) {
+                                        categoryGroupAttachCount++
+                                        onDispose { categoryGroupAttachCount-- }
+                                    }
                                     PlatformLiveGroupMenu(
                                         state.platformLiveParentCategories,
                                         state.platformLiveSelectedParentCategory,
+                                        anchorFocus = categoryGroupFocus,
                                         onSelect = onGroup,
                                     )
                                 }
-                                PlatformLiveCategoryTabs(state, onCategory, Modifier.weight(1f))
+                                PlatformLiveCategoryTabs(
+                                    state = state,
+                                    onCategory = onCategory,
+                                    modifier = Modifier.weight(1f),
+                                    selectedCategoryFocus = selectedCategoryFocus,
+                                    firstCategoryFocus = firstCategoryFocus,
+                                    onSelectedAttachChange = { selectedCategoryAttachCount += it },
+                                    onFirstAttachChange = { firstCategoryAttachCount += it },
+                                )
                             }
                         }
                     }
@@ -396,8 +434,11 @@ private fun PlatformLiveFavoriteOption(
     focus: FocusRequester,
     onClick: () -> Unit,
     inRail: Boolean = false,
+    downFocus: FocusRequester = FocusRequester.Default,
 ) {
-    val modifier = Modifier.focusRequester(focus)
+    val modifier = Modifier
+        .focusRequester(focus)
+        .focusProperties { down = downFocus }
     PlatformLiveOption(
         text = if (selected) "★ 收藏" else "☆ 收藏",
         selected = selected,
@@ -414,6 +455,10 @@ private fun PlatformLiveCategoryTabs(
     onCategory: (PlatformLiveCategory) -> Unit,
     modifier: Modifier,
     phone: Boolean = false,
+    selectedCategoryFocus: FocusRequester? = null,
+    firstCategoryFocus: FocusRequester? = null,
+    onSelectedAttachChange: (Int) -> Unit = {},
+    onFirstAttachChange: (Int) -> Unit = {},
 ) {
     val groupId = state.platformLiveSelectedParentCategory?.id
     val selectedId = state.platformLiveSelectedCategory?.id
@@ -432,9 +477,26 @@ private fun PlatformLiveCategoryTabs(
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(categories, key = { it.id }) { category ->
-                if (phone) MobileUnderlineTab(category.name, category.id == selectedId, { onCategory(category) })
-                else PlatformLiveOption(category.name, category.id == selectedId, onClick = { onCategory(category) })
+            itemsIndexed(categories, key = { _, category -> category.id }) { index, category ->
+                val isSelected = category.id == selectedId
+                val isFirst = index == 0
+                if (!phone && isSelected && selectedCategoryFocus != null) {
+                    DisposableEffect(category.id) {
+                        onSelectedAttachChange(1)
+                        onDispose { onSelectedAttachChange(-1) }
+                    }
+                }
+                if (!phone && isFirst && firstCategoryFocus != null) {
+                    DisposableEffect(category.id) {
+                        onFirstAttachChange(1)
+                        onDispose { onFirstAttachChange(-1) }
+                    }
+                }
+                val itemModifier = Modifier
+                    .let { if (!phone && isSelected && selectedCategoryFocus != null) it.focusRequester(selectedCategoryFocus) else it }
+                    .let { if (!phone && isFirst && firstCategoryFocus != null) it.focusRequester(firstCategoryFocus) else it }
+                if (phone) MobileUnderlineTab(category.name, isSelected, { onCategory(category) })
+                else PlatformLiveOption(category.name, isSelected, modifier = itemModifier, onClick = { onCategory(category) })
             }
         }
     }
@@ -497,11 +559,11 @@ private fun PlatformLiveGroupMenu(
     groups: List<PlatformLiveParentCategory>,
     selectedGroup: PlatformLiveParentCategory?,
     compact: Boolean = false,
+    anchorFocus: FocusRequester = remember { FocusRequester() },
     onSelect: (PlatformLiveParentCategory) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     var restoreAnchor by remember { mutableStateOf(false) }
-    val anchorFocus = remember { FocusRequester() }
     val selectedItemFocus = remember { FocusRequester() }
     LaunchedEffect(expanded) {
         if (!expanded && restoreAnchor) {

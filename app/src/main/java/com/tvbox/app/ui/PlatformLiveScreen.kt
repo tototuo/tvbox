@@ -187,6 +187,22 @@ internal fun PlatformLiveRoomsPanel(
     var pendingUnfavoriteRoom by remember { mutableStateOf<PlatformLiveRoom?>(null) }
     pendingUnfavoriteRoom?.let { targetRoom ->
         val cancelFocus = remember { FocusRequester() }
+        var sawFreshOkDown by remember(targetRoom.id) { mutableStateOf(false) }
+        val ignoreResidualLongPressOk = Modifier.onPreviewKeyEvent { event ->
+            val native = event.nativeKeyEvent
+            val isOk = native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+                native.keyCode == AndroidKeyEvent.KEYCODE_ENTER
+            if (!isOk) return@onPreviewKeyEvent false
+            when {
+                event.type == KeyEventType.KeyDown && native.repeatCount == 0 -> {
+                    sawFreshOkDown = true
+                    false
+                }
+                event.type == KeyEventType.KeyDown && native.repeatCount > 0 -> true
+                event.type == KeyEventType.KeyUp && !sawFreshOkDown -> true
+                else -> false
+            }
+        }
         LaunchedEffect(targetRoom.id) { runCatching { cancelFocus.requestFocus() } }
         AlertDialog(
             onDismissRequest = { pendingUnfavoriteRoom = null },
@@ -202,13 +218,14 @@ internal fun PlatformLiveRoomsPanel(
                         pendingUnfavoriteRoom = null
                         actions.togglePlatformLiveFavorite(targetRoom)
                     },
+                    modifier = ignoreResidualLongPressOk,
                 )
             },
             dismissButton = {
                 SettingsActionButton(
                     text = "保留",
                     onClick = { pendingUnfavoriteRoom = null },
-                    modifier = Modifier.focusRequester(cancelFocus),
+                    modifier = Modifier.focusRequester(cancelFocus).then(ignoreResidualLongPressOk),
                 )
             },
         )
@@ -409,7 +426,10 @@ private fun PlatformLiveRoomCard(
     Box(modifier = Modifier.fillMaxWidth().tvFocusScale(shape)) {
         Column(
             modifier = modifier.fillMaxWidth().clip(shape)
-                .onFocusChanged { focused = it.isFocused }
+                .onFocusChanged {
+                    focused = it.isFocused
+                    if (!it.isFocused) longPressHandled = false
+                }
                 .background(if (focused) Color(0xFF252525) else MaterialTheme.colorScheme.surface)
                 .onPreviewKeyEvent { event ->
                     val native = event.nativeKeyEvent
