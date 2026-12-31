@@ -220,7 +220,7 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                             val siteRow = rememberLazyListState()
                             val activeSiteId = state.platformLiveSelectedSite?.id
                             LazyRow(
-                                modifier = Modifier.weight(1f).focusGroup(),
+                                modifier = Modifier.weight(1f),
                                 state = siteRow,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -259,7 +259,7 @@ internal fun PlatformLiveBrowserScreen(state: TvBoxUiState, actions: TvBoxViewMo
                         }
                         if (!favorites && state.platformLiveParentCategories.isNotEmpty()) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().focusGroup(),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
@@ -427,7 +427,7 @@ private fun PlatformLiveCategoryTabs(
             if (index >= 0 && row.layoutInfo.visibleItemsInfo.none { it.index == index }) row.scrollToItem(index)
         }
         LazyRow(
-            modifier = modifier.focusGroup(),
+            modifier = modifier,
             state = row,
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
