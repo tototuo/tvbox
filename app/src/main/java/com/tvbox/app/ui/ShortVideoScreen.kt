@@ -731,9 +731,6 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
     }
     val commentsListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    LaunchedEffect(state.shortVideoCommentsVisible) {
-        if (state.shortVideoCommentsVisible) commentsListState.scrollToItem(0)
-    }
     // 评论滚到最后几条时自动加载下一页
     LaunchedEffect(commentsListState, state.shortVideoComments.size) {
         snapshotFlow { commentsListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
@@ -749,6 +746,18 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         infoShowCount++
     }
     val focus = remember { FocusRequester() }
+    var wasCommentsVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(state.shortVideoCommentsVisible) {
+        if (state.shortVideoCommentsVisible) {
+            wasCommentsVisible = true
+            controlsInteractive = false
+            infoVisible = false
+            commentsListState.scrollToItem(0)
+        } else if (wasCommentsVisible) {
+            wasCommentsVisible = false
+            runCatching { focus.requestFocus() }
+        }
+    }
     LaunchedEffect(infoShowCount, controlsInteractive) {
         delay(if (controlsInteractive) 6_000L else SHORT_VIDEO_HINT_MS)
         infoVisible = false
@@ -764,7 +773,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
             runCatching { controlBarFirstFocus.requestFocus() }
         }
     }
-    LaunchedEffect(state.shortVideoIndex) {
+    LaunchedEffect(state.shortVideoIndex, state.shortVideoAuthorMode) {
         controlsInteractive = false
         scrubPreviewMs = null
         showInfo()
@@ -949,6 +958,44 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                     return@onPreviewKeyEvent false
                 }
                 val code = event.nativeKeyEvent.keyCode
+                // 评论区打开时焦点锁定在评论区，只响应返回键、上下滚动与播放/暂停，屏蔽其余操作
+                if (state.shortVideoCommentsVisible) {
+                    if (code == AndroidKeyEvent.KEYCODE_BACK ||
+                        code == AndroidKeyEvent.KEYCODE_ESCAPE ||
+                        code == AndroidKeyEvent.KEYCODE_VOLUME_UP ||
+                        code == AndroidKeyEvent.KEYCODE_VOLUME_DOWN ||
+                        code == AndroidKeyEvent.KEYCODE_VOLUME_MUTE
+                    ) {
+                        return@onPreviewKeyEvent false
+                    }
+                    if (code == AndroidKeyEvent.KEYCODE_DPAD_UP || code == AndroidKeyEvent.KEYCODE_DPAD_DOWN) {
+                        if (event.type == KeyEventType.KeyDown) {
+                            val maxIndex = state.shortVideoComments.size.coerceAtLeast(0)
+                            val target = if (code == AndroidKeyEvent.KEYCODE_DPAD_UP) {
+                                (commentsListState.firstVisibleItemIndex - 1).coerceAtLeast(0)
+                            } else {
+                                (commentsListState.firstVisibleItemIndex + 1).coerceAtMost(maxIndex)
+                            }
+                            scope.launch { commentsListState.animateScrollToItem(target) }
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    if (code == AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+                        code == AndroidKeyEvent.KEYCODE_MEDIA_PLAY ||
+                        code == AndroidKeyEvent.KEYCODE_MEDIA_PAUSE
+                    ) {
+                        if (event.type == KeyEventType.KeyUp) {
+                            when (code) {
+                                AndroidKeyEvent.KEYCODE_MEDIA_PLAY -> session.play(player)
+                                AndroidKeyEvent.KEYCODE_MEDIA_PAUSE -> session.pause(player)
+                                else -> if (player.playWhenReady) session.pause(player) else session.play(player)
+                            }
+                            paused = !player.playWhenReady
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent true
+                }
                 // 底部控制栏处于交互状态时，左右键和确认键交给按钮自己处理；上键收起控制栏
                 if (controlsInteractive && !state.shortVideoHistoryVisible && !state.shortVideoCommentsVisible) {
                     if (code == AndroidKeyEvent.KEYCODE_DPAD_LEFT ||
@@ -1015,7 +1062,7 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                     AndroidKeyEvent.KEYCODE_MEDIA_REWIND -> { changeSpeed(-1); true }
                     AndroidKeyEvent.KEYCODE_PROG_RED -> { actions.toggleShortVideoLike(); true }
                     AndroidKeyEvent.KEYCODE_PROG_YELLOW -> { actions.toggleShortVideoCollect(); true }
-                    // 历史抽屉或评论区开着时上下键滚动/选择，否则切换视频
+                    // 历史抽屉开着时上下键滚动/选择，否则切换视频
                     AndroidKeyEvent.KEYCODE_DPAD_UP -> {
                         if (state.shortVideoHistoryVisible) {
                             if (state.shortVideoHistory.isNotEmpty()) {
@@ -1023,8 +1070,6 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                                 historySelectedIndex = next
                                 scope.launch { historyListState.animateScrollToItem(next) }
                             }
-                        } else if (state.shortVideoCommentsVisible) {
-                            scope.launch { commentsListState.animateScrollToItem((commentsListState.firstVisibleItemIndex - 1).coerceAtLeast(0)) }
                         } else {
                             actions.switchShortVideo(-1)
                         }
@@ -1038,8 +1083,6 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                                 scope.launch { historyListState.animateScrollToItem(next) }
                                 if (next >= state.shortVideoHistory.size - 4) actions.loadMoreShortVideoHistory()
                             }
-                        } else if (state.shortVideoCommentsVisible) {
-                            scope.launch { commentsListState.animateScrollToItem(commentsListState.firstVisibleItemIndex + 1) }
                         } else {
                             actions.switchShortVideo(1)
                         }
@@ -1145,8 +1188,9 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
         if (seekHint.isNotBlank()) {
             ShortVideoChip(seekHint, Modifier.align(Alignment.Center))
         }
+        val overlayVisible = infoVisible || controlsInteractive || paused || scrubPreviewMs != null || state.shortVideoError != null
         // 剧集播放器风格底部控制栏：标题、作者、点赞/投币/收藏状态、进度条与可聚焦操作按钮
-        if (infoVisible || controlsInteractive || paused || scrubPreviewMs != null || state.shortVideoError != null) Column(
+        if (overlayVisible) Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
@@ -1280,8 +1324,8 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                         text = "评论",
                         onClick = {
                             controlsInteractive = false
+                            infoVisible = false
                             actions.toggleShortVideoComments()
-                            runCatching { focus.requestFocus() }
                         },
                         modifier = if (!platform.supportsInteract) Modifier.focusRequester(controlBarFirstFocus) else Modifier,
                     )
@@ -1349,23 +1393,23 @@ private fun ShortVideoPlayer(state: TvBoxUiState, actions: TvBoxViewModel) {
                 modifier = Modifier.align(Alignment.CenterEnd),
             )
         }
-        if (state.shortVideoPlayingSearchResult) {
-            ShortVideoChip(
-                text = "搜索：${state.shortVideoSearchQuery}（按返回回到结果网格）",
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
-                    .padding(top = 18.dp, start = 24.dp),
-            )
-        }
-        if (state.shortVideoAuthorMode != null) {
-            ShortVideoChip(
-                text = "TA 的主页 · @${state.shortVideoAuthorMode.authorName}（按返回回到推荐）",
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
-                    .padding(top = 18.dp, start = 24.dp),
-            )
+        if (overlayVisible) {
+            val topStartBadge = when {
+                state.shortVideoAuthorMode != null ->
+                    "TA 的主页 · @${state.shortVideoAuthorMode.authorName}（按返回回到主页）"
+                state.shortVideoPlayingSearchResult ->
+                    "搜索：${state.shortVideoSearchQuery}（按返回回到结果网格）"
+                else -> null
+            }
+            if (topStartBadge != null) {
+                ShortVideoChip(
+                    text = topStartBadge,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
+                        .padding(top = 18.dp, start = 24.dp),
+                )
+            }
         }
         if (hintVisible && state.shortVideoAuthorMode == null) {
             ShortVideoChip(
@@ -1579,13 +1623,17 @@ private fun ShortVideoHistoryDrawer(
     }
 }
 
-/** 右侧评论区：上下键滚动，返回键 / 蓝键关闭。 */
+/** 右侧评论区：打开后锁定焦点，只响应上下键滚动与返回键关闭。 */
 @Composable
 private fun ShortVideoComments(state: TvBoxUiState, listState: LazyListState, modifier: Modifier = Modifier) {
+    val commentsFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { commentsFocus.requestFocus() } }
     Column(
         modifier = modifier
             .fillMaxHeight()
             .width(440.dp)
+            .focusRequester(commentsFocus)
+            .focusable()
             .background(Color(0xE6101010))
             .padding(horizontal = 22.dp, vertical = 20.dp),
     ) {
